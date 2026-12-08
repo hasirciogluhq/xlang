@@ -94,7 +94,7 @@ jobs:
           (cd src && xl build main.xl "-DxlVersion=\"$VERSION\"" -O2 -o "../stage/xl$exe")
           # Strip the symbol table: the names of every internal function would otherwise ship (~900 entries, ~11% of the file).
           # Linux and macOS keep only what the dynamic loader needs (`strip` of binutils, `strip` of the Xcode tools, which keeps
-          # the ad-hoc code signature valid on arm64); lld-link writes no symbol table into a Windows executable without /debug.
+          # the ad-hoc code signature valid on arm64); xlc's linker writes no symbol table into a Windows executable.
           case "$OS" in
             linux) strip --strip-all "stage/xl" ;;
             darwin) strip "stage/xl" ;;

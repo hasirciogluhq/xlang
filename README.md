@@ -1,6 +1,6 @@
 # xlang
 
-A low-level, LLVM-based systems programming language with no libc and no C runtime. The compiler knows the language, the CPU primitives and a closed list of builtins; memory, I/O, threads, sockets, HTTP and TLS are ordinary xlang code in the standard library.
+A low-level systems programming language with a self-hosted native compiler, no libc and no C runtime. The compiler, `xlc`, is written in xlang and builds itself; every backend stage is its own xlang code: the code generators of each CPU, the object writers and the linker. No external compiler, assembler or linker runs. The compiler knows the language, the CPU primitives and a closed list of builtins; memory, I/O, threads, sockets, HTTP and TLS are ordinary xlang code in the standard library.
 
 [Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](xlang-docs/src/content/docs/known-limitations.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
@@ -15,7 +15,8 @@ from "std" import print
 
 ## Highlights
 
-- Native objects, executables, static and shared libraries, LLVM IR and C headers for Linux, macOS and Windows (x86-64, arm64).
+- Self-hosted: the compiler, its code generators and its linker are written in xlang.
+- Native objects, executables, static and shared libraries and C headers for Linux, macOS and Windows (x86-64, arm64, i686, armv7), with cross-compilation from any host.
 - Structs, classes with single inheritance, interfaces, payload enums, monomorphized generics, tuples, slices, `defer`, `try`/`catch`, hygienic macros.
 - Bounds-checked arrays by default; allocator, panic and unwind are replaceable stdlib functions.
 - Packages are plain git repositories of `.xl` source, pinned by `xlang.lock`; builds never use the network.
@@ -59,13 +60,13 @@ curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scr
 irm https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scripts/uninstall.ps1 | iex   # Windows
 ```
 
-The compiler links with LLVM's `lld`, which must be on `PATH`. Details: [installation](xlang-docs/src/content/docs/compiler/install.md).
+The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](xlang-docs/src/content/docs/compiler/install.md).
 
 ## Usage
 
 ```bash
 xl run hello.xl a b                   # build to a temporary file and run with arguments
-xl build app.xl -O2 -o app            # executable; --emit=obj|ir|bc|header|static|shared
+xl build app.xl -O2 -o app            # executable; --emit=obj|header|static|shared
 xl build app.xl --target aarch64-apple-darwin
 xl check app.xl                       # type-check only
 xl test -q net/ -x slow               # build and run the *.test.xl files, several at a time

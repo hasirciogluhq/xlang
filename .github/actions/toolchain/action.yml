@@ -5,8 +5,8 @@ description: >
   compiler and the stdlib come from their own releases below), the compiler `xlc` of hasirciogluhq/xlc and the stdlib of
   hasirciogluhq/xl-std. Each is resolved on every run:
   the newest stable release, or the newest pre-release while there is none; `xl-version`, `xlc-version` and `std-version` pin one.
-  The cache key is the triple of tags, so a new release is always picked up and an unchanged triple is not downloaded again. Also
-  installs the LLVM linker xlc calls on Linux and macOS.
+  The cache key is the triple of tags, so a new release is always picked up and an unchanged triple is not downloaded again. No
+  linker is installed: xlc links every executable itself.
 
 inputs:
   xl-version:
@@ -110,16 +110,3 @@ runs:
         echo "${{ steps.resolve.outputs.dir }}/bin" >>"$GITHUB_PATH"
         "${{ steps.resolve.outputs.dir }}/bin/xl" version
         "${{ steps.resolve.outputs.dir }}/bin/xlc" --version
-
-    # xlc links Mach-O executables with LLVM's `ld64.lld` and ELF ones with `ld.lld`; the runners have neither.
-    - name: Linker (macOS)
-      if: runner.os == 'macOS'
-      shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: "1"
-        HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: brew install lld
-    - name: Linker (Linux)
-      if: runner.os == 'Linux'
-      shell: bash
-      run: sudo apt-get install -y --no-install-recommends lld || { sudo apt-get update && sudo apt-get install -y --no-install-recommends lld; }
