@@ -5,10 +5,12 @@ A low-level systems programming language with a self-hosted native compiler, no 
 [Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](xlang-docs/src/content/docs/known-limitations.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 ```xlang
-from "std" import print
+from "std" import println
 
 @entry fn main() -> i32 {
-    for i in 1..=3 { print(i) print("\n") }
+    for i in 1..=3 {
+        println(i)
+    }
     return 0
 }
 ```
