@@ -1,0 +1,209 @@
+// `xl test`, inline part: the `@test` functions written next to the code (xlc docs/tests.md). Each program root of the project
+// (`index.xl`, then `main.xl`, in its `[package] root`) is built with `xlc --test` and run with `--format=json`. The program
+// writes one JSON object per line as each result is known (std/testing/inline):
+//
+//   {"event":"start","count":N}
+//   {"event":"run","index":I,"name":"...","site":"PATH:LINE"}
+//   {"event":"pass"|"fail","index":I,"name":"...","site":"...","ns":T[,"message":"..."]}
+//   {"event":"done","passed":P,"failed":F,"ns":T}
+//
+// so each result is printed while the others still run. A program that dies inside a test leaves its `run` line last: that
+// test is reported failed and the program is started again with `--from=I+1` for the rest. A test that both roots reach (a
+// library module `main.xl` imports) is reported once, by its site. A compiler without `--test` runs no inline tests.
+from "std" import String, Vec, Option, Result, println, format, files, fsReadAllString, jsonString, jsonInt
+from "std/os/process" import Stdio
+from "../core/problem" import Problem
+from "../core/host" import join, joinS, exe
+from "../core/proc" import Line, capture
+from "../pkg/manifest" import findManifest, importRootOf
+from "command" import Request, compileLine
+
+define FIELD_MAX = 4096          // bytes of one JSON string field read back
+
+/// The counts and the failed tests of the inline runs, for the summary of `xl test`.
+export class InlineResult {
+    passed: usize
+    failed: Vec<String>          // `name (site)` of each failed test, or the root that did not build
+    ran: bool                    // a root was built
+
+    fn init(self) {
+        self.passed = 0
+        self.failed = Vec<String>()
+        self.ran = false
+    }
+}
+
+/// How `xl test` prints and builds; set from its options.
+export class InlineStyle {
+    color: bool
+    quiet: bool
+    flags: Vec<String>           // more xlc flags (colors)
+}
+
+/// The program roots whose tests run: `index.xl` and `main.xl` of the project's `[package] root`, else of the current
+/// directory, those that exist.
+export fn inlineRoots() -> Result<Vec<String>, Problem> {
+    local cwd = files.currentDir()
+    local dir = cwd.clone()
+    switch findManifest(&cwd) {
+        case Option.Some(m) {
+            local project = files.absolute(&m)
+            local root = String(project.asStr())
+            local cut = root.findLast("/")
+            if cut >= 0 { root = root.slice(0, cut as usize) }
+            dir = importRootOf(&root)?
+        }
+        case Option.None { }
+    }
+    local out = Vec<String>()
+    for name in ["index.xl", "main.xl"] {
+        local path = join(&dir, *name)
+        if files.exists(&path) { out.push(path) }
+    }
+    return Result.Ok(out)
+}
+
+/// True when the compiler of `build` (the command line xl would run) knows `--test`.
+fn knowsTest(build: *Line) -> bool {
+    local help = Line(&build.program)
+    help.add("--help")
+    switch capture(&help, "E0790") {
+        case Result.Ok(text) { return text.contains("--test ") }
+        case Result.Err(p) { return false }
+    }
+}
+
+/// One string field of a JSON line, "" when it is missing.
+fn field(line: *String, key: str) -> String {
+    local buf: [u8; FIELD_MAX] = [0; FIELD_MAX]
+    if !jsonString(line.cstr(), String(key).cstr(), &buf[0], FIELD_MAX) { return String() }
+    local out = String()
+    for c in buf {
+        if *c == 0 { break }
+        out.push(*c)
+    }
+    return out
+}
+
+fn number(line: *String, key: str) -> i64 {
+    local v: i64 = -1
+    jsonInt(line.cstr(), String(key).cstr(), &v)
+    return v
+}
+
+fn paint(st: *InlineStyle, sgr: str, text: str) -> String {
+    if !st.color { return String(text) }
+    return format("\x1b[{}m{}\x1b[0m", sgr, text)
+}
+
+/// Prints one result line; `seen` holds the sites already reported, so a test two roots reach shows once.
+fn report(st: *InlineStyle, r: *InlineResult, seen: *Vec<String>, ok: bool, name: *String, site: *String, ns: i64,
+          message: *String) {
+    for s in seen { if s.equals(site) { return } }
+    seen.push(site.clone())
+    if ok {
+        r.passed++
+        if st.quiet { return }
+        local note = paint(st, "2", format("({} ms)", ns / 1000000).asStr())
+        println("  {} {} {}", paint(st, "32", "\xe2\x9c\x93").asStr(), name, &note)
+        return
+    }
+    r.failed.push(format("{} ({})", name, site))
+    local where = paint(st, "2", format("({})", site).asStr())
+    println("  {} {} {}", paint(st, "31", "\xe2\x9c\x97").asStr(), name, &where)
+    if message.length() > 0 { println("      {}", paint(st, "31", message.asStr()).asStr()) }
+}
+
+/// Runs the test program `program` from test `start` on and prints each result as its line arrives. Returns the index after
+/// the test the program died in, or -1 when it ended on its own.
+fn runFrom(st: *InlineStyle, r: *InlineResult, seen: *Vec<String>, program: *String, args: *Vec<String>, start: i64) -> i64 {
+    local run = Line(program)
+    run.add("--format=json")
+    if start > 0 { run.addS(&format("--from={}", start)) }
+    for a in args { run.addS(a) }
+    local child = run.command()
+    child.stdin(Stdio.Null)
+    child.stdout(Stdio.Piped)
+    if child.start().isSome() {
+        local why = format("{} could not be started", program)
+        r.failed.push(why)
+        return -1
+    }
+    local open = false            // a `run` line without its result yet
+    local name = String()
+    local site = String()
+    local index: i64 = -1
+    local done = false
+    while true {
+        local next = child.outPipe.readLine()
+        if next.isNone() { break }
+        local line = next.unwrap()
+        local event = field(&line, "event")
+        if event.equals("run") {
+            open = true
+            name = field(&line, "name")
+            site = field(&line, "site")
+            index = number(&line, "index")
+        } else if event.equals("pass") || event.equals("fail") {
+            open = false
+            local n = field(&line, "name")
+            local s = field(&line, "site")
+            local m = field(&line, "message")
+            report(st, r, seen, event.equals("pass"), &n, &s, number(&line, "ns"), &m)
+        } else if event.equals("done") {
+            done = true
+        }
+    }
+    local status = child.wait()
+    if !open && done { return -1 }
+    if open {
+        local why = status.signal != 0 ? format("killed by signal {}", status.signal) : format("exit {}", status.code)
+        report(st, r, seen, false, &name, &site, 0, &why)
+        return index + 1
+    }
+    local why = status.signal != 0 ? format("killed by signal {}", status.signal) : format("exit {}", status.code)
+    local root = format("test program {}", program)
+    report(st, r, seen, false, &root, &root, 0, &why)
+    return -1
+}
+
+/// Builds and runs the inline tests of every root in `roots` (`request` carries the flags and program arguments of
+/// `xl test`); `dir` is a scratch directory. A compiler without `--test` runs none.
+export fn runInline(st: *InlineStyle, request: *Request, roots: *Vec<String>, dir: *String) -> InlineResult {
+    local r = InlineResult()
+    local seen = Vec<String>()
+    for root, i in roots {
+        local build = Line("")
+        switch compileLine(request, root) {
+            case Result.Ok(l) { build = l }
+            case Result.Err(p) {
+                r.failed.push(format("{} ({})", root, &p.message))
+                continue
+            }
+        }
+        if i == 0 && !knowsTest(&build) { return r }
+        local leaf = format("inline{}", i)
+        local name = exe(leaf.asStr())
+        local program = joinS(dir, &name)
+        build.add("--test").add("-o").addS(&program)
+        for f in st.flags { build.addS(f) }
+        local log = join(dir, format("inline{}.log", i).asStr())
+        local c = build.command()
+        c.stdin(Stdio.Null)
+        c.redirect(log.clone())
+        local started = c.run()
+        r.ran = true
+        if started.isSome() || c.status.code != 0 {
+            println("{} {}", paint(st, "7;31", " FAIL ").asStr(), root)
+            local text = files.exists(&log) ? fsReadAllString(log.cstr()) : String()
+            if text.length() > 0 { println("{}", &text) }
+            r.failed.push(format("{} (build failed)", root))
+            continue
+        }
+        println("{} {}", paint(st, "1", "inline").asStr(), root)
+        local start: i64 = 0
+        while start >= 0 { start = runFrom(st, &r, &seen, &program, &request.args, start) }
+        println("")
+    }
+    return r
+}

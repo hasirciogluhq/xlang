@@ -20,6 +20,7 @@ from "../core/problem" import Problem, fail
 from "../core/host" import join, joinS, variable, exe
 from "../core/proc" import Line
 from "command" import Request, takesValue, compileLine, scratchDir, exitOf
+from "inline" import InlineStyle, inlineRoots, runInline
 
 define SUFFIX = ".test.xl"
 define LIST_MAX = 4096           // entries read from one directory
@@ -242,8 +243,9 @@ fn select(pattern: *String, all: *Vec<String>) -> Vec<String> {
     return out
 }
 
-/// The test files of the command line, sorted. E0711 when a pattern selects nothing.
-fn chosenFiles(o: *Options) -> Result<Vec<String>, Problem> {
+/// The test files of the command line, sorted. E0711 when a pattern selects nothing, or when there is nothing to test at all
+/// (`inline`: the project has program roots whose inline tests run).
+fn chosenFiles(o: *Options, inline: bool) -> Result<Vec<String>, Problem> {
     local all: Vec<String> = Vec<String>()
     local here = String(".")
     walk(&here, &all)
@@ -259,7 +261,7 @@ fn chosenFiles(o: *Options) -> Result<Vec<String>, Problem> {
     local skip: Vec<String> = Vec<String>()
     for p in o.excludes { for f in select(p, &all) { skip.push(f.clone()) } }
     chosen.retain(|f: *String| !has(&skip, f))
-    if chosen.isEmpty() { return fail<Vec<String>>("E0711", String("no test files found"), String("test files end in .test.xl; see `xl test --help`")) }
+    if chosen.isEmpty() && !inline { return fail<Vec<String>>("E0711", String("no test files found"), String("test files end in .test.xl, inline tests are `@test fn` in a project with a main.xl or index.xl; see `xl test --help`")) }
     return Result.Ok(chosen)
 }
 
@@ -400,18 +402,30 @@ fn jobsOf(o: *Options, chosen: *Vec<String>, dir: *String) -> Result<Vec<Job>, P
 
 fn test(args: *Vec<String>) -> Result<i32, Problem> {
     local o = optionsOf(args)?
-    local chosen = chosenFiles(&o)?
+    // Inline tests run when no pattern narrows the run to files.
+    local roots = o.patterns.isEmpty() ? inlineRoots()? : Vec<String>()
+    local chosen = chosenFiles(&o, !roots.isEmpty())?
     if o.list {
+        for r in roots { println("{} (inline)", r) }
         for f in chosen { println("{}", f) }
         return Result.Ok(0)
     }
     local dir = scratchDir("test")?
     defer files.removeAll(&dir)
-    local jobs = jobsOf(&o, &chosen, &dir)?
     local began = sysClockNanos()
-    local next: usize = 0
-    local passed: usize = 0
+    local style = InlineStyle { color: o.color, quiet: o.quiet, flags: Vec<String>() }
+    style.flags.push(String(o.color ? "--color=always" : "-DxlTestNoColor"))
+    local inline = runInline(&style, &o.request, &roots, &dir)
+    local passed: usize = inline.passed
     local failed: Vec<String> = Vec<String>()
+    for f in inline.failed { failed.push(f.clone()) }
+    if !failed.isEmpty() && o.failFast {
+        summary(&o, chosen.length(), inline.passed + failed.length(), passed, &failed, chosen.length(),
+            sysClockNanos() - began)
+        return Result.Ok(1)
+    }
+    local jobs = jobsOf(&o, &chosen, &dir)?
+    local next: usize = 0
     local spaced = false
     // Up to `jobs` files are in flight. The oldest is waited for and reported, so results come in file order; the others
     // are moved on (a finished build starts its run) without waiting each time.
@@ -430,14 +444,15 @@ fn test(args: *Vec<String>) -> Result<i32, Problem> {
             break
         }
     }
-    local skipped = jobs.length() - passed - failed.length()
+    local tests = inline.passed + inline.failed.length()
+    local skipped = jobs.length() + tests - passed - failed.length()
     if !spaced { println("") }
-    summary(&o, jobs.length(), passed, &failed, skipped, sysClockNanos() - began)
+    summary(&o, jobs.length(), tests, passed, &failed, skipped, sysClockNanos() - began)
     return Result.Ok(failed.isEmpty() && skipped == 0 ? 0 : 1)
 }
 
 /// The closing report: the counts, the wall time and the failed files.
-fn summary(o: *Options, total: usize, passed: usize, failed: *Vec<String>, skipped: usize, nanos: i64) {
+fn summary(o: *Options, total: usize, inline: usize, passed: usize, failed: *Vec<String>, skipped: usize, nanos: i64) {
     local counts = String()
     if !failed.isEmpty() {
         local f = format("{} failed", failed.length())
@@ -452,7 +467,8 @@ fn summary(o: *Options, total: usize, passed: usize, failed: *Vec<String>, skipp
         local s = format(", {} skipped", skipped)
         counts.append(&s)
     }
-    local of = format("({} files, {} at a time)", total, o.jobs)
+    local of = inline > 0 ? format("({} inline tests, {} files, {} at a time)", inline, total, o.jobs)
+        : format("({} files, {} at a time)", total, o.jobs)
     local dimOf = o.paint(DIM, of.asStr())
     local tests = o.paint(BOLD, "Tests")
     local time = o.paint(BOLD, "Time ")
