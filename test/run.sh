@@ -212,12 +212,11 @@ inside "$suite" "$xl" test --no-color args -- one two
 expect "test passes arguments after --" 0 "args 2"
 
 # Inline tests (`@test fn`, xlc --test): a project whose index.xl has a passing, a failing and a crashing test, and whose
-# main.xl imports it and adds one. Only with a compiler that has `--test`.
-if "$xlc" --help 2>&1 | grep -q -- '--test '; then
-  proj="$work/inline"
-  mkdir -p "$proj/src"
-  printf '[package]\nname = "example.com/t/inline"\nroot = "src"\n' >"$proj/xlang.toml"
-  cat >"$proj/src/index.xl" <<'EOF'
+# main.xl imports it and adds one. A stdlib without the runner (std/testing/inline.xl) has them skipped with a note.
+proj="$work/inline"
+mkdir -p "$proj/src"
+printf '[package]\nname = "example.com/t/inline"\nroot = "src"\n' >"$proj/xlang.toml"
+cat >"$proj/src/index.xl" <<'EOF'
 from "std/testing" import assert
 export fn add(a: i32, b: i32) -> i32 { return a + b }
 fn poke(p: *i32) { p[0] = 1 }
@@ -226,13 +225,16 @@ fn poke(p: *i32) { p[0] = 1 }
 @test fn crashes() { poke(nil) }
 @test fn afterCrash() { assert!(add(0, 1) == 1) }
 EOF
-  printf 'from "./index" import add\nfrom "std/testing" import assert\n@test fn mainWorks() { assert!(add(1, 1) == 2) }\n@entry fn main() -> i32 { return 0 }\n' >"$proj/src/main.xl"
-  inside "$proj" "$xl" test --list
-  expect "test --list names the inline roots" 0 "main.xl (inline)"
-  inside "$proj" "$xl" test --no-color
+printf 'from "./index" import add\nfrom "std/testing" import assert\n@test fn mainWorks() { assert!(add(1, 1) == 2) }\n@entry fn main() -> i32 { return 0 }\n' >"$proj/src/main.xl"
+inside "$proj" "$xl" test --list
+expect "test --list names the inline roots" 0 "main.xl (inline)"
+inside "$proj" "$xl" test --no-color
+if [ -f "$std/testing/inline.xl" ]; then
   expect "test reports an inline failure with its message" 1 "assertion failed"
   expect "test reports a test that killed the program" 1 "crashes"
   expect "test goes on after a crash, each test once" 1 "2 failed, 3 passed"
+else
+  expect "test says that the stdlib cannot run inline tests" 0 "inline tests skipped"
 fi
 
 # --- packages -----------------------------------------------------------------------------------------------------------------------

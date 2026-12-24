@@ -29,7 +29,7 @@ from "setup" import Setup, setupOf
 
 /// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
 /// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
-define VALUE_FLAGS = " -o --output --emit -M --module-root --import -D --define -U --undef --target -O --cpu --mangle --safety --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --dump-layout "
+define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --explain --dump-layout "
 
 /// A command line split into its parts.
 export class Request {
