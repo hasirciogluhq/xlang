@@ -1,0 +1,148 @@
+// `xl sysroot`: Microsoft's libraries for building Windows programs and drivers on any system, under `$XLANG_HOME/sysroot/windows`
+// (xlang-docs/compiler/cli.md "xl sysroot"). `xl build` hands them to the compiler as `--sysroot` when a build needs them
+// (build/command.xl); the compiler itself never downloads anything.
+//
+//   install [--arch x64,arm64,x86] [--parts crt,sdk,wdk] --accept-license
+//   list
+//   remove
+//
+// Everything is downloaded from Microsoft (source.xl) and is under Microsoft's licenses, so nothing starts without the flag.
+from "std" import String, Vec, Result, split, println, format, files
+from "../core/problem" import Problem, Done, done, fail, finish
+from "../core/host" import xlangHome, join, parent
+from "source" import installSdk, installWdk, installCrt, SDK_LICENSE, WDK_LICENSE, VS_LICENSE
+
+/// The library directories of a tree, below it and above `<arch>`.
+fn sets() -> [str; 4] { return ["crt/lib", "sdk/lib/ucrt", "sdk/lib/um", "sdk/lib/km"] }
+
+/// `$XLANG_HOME/sysroot/windows`.
+export fn windowsSysroot() -> String {
+    local home = xlangHome()
+    return join(&home, "sysroot/windows")
+}
+
+fn usage() {
+    println("usage: xl sysroot <command> [arguments]")
+    println("")
+    println("  install --accept-license   download Microsoft's libraries for Windows builds")
+    println("      --arch <list>          x64, arm64, x86 (default: x64)")
+    println("      --parts <list>         crt (C runtime), sdk (user mode), wdk (drivers; not for x86); default: all")
+    println("  list                       show what is installed")
+    println("  remove                     remove it")
+    println("")
+    println("The libraries are Microsoft's; --accept-license says that you accept these licenses:")
+    println("  sdk  {}", SDK_LICENSE)
+    println("  wdk  {}", WDK_LICENSE)
+    println("  crt  {}", VS_LICENSE)
+}
+
+/// The comma-separated `value` of `flag`; E0740 for an element that is not one of `known` (space-framed).
+fn listOf(flag: str, value: *String, known: str) -> Result<Vec<String>, Problem> {
+    local out: Vec<String> = Vec<String>()
+    for v in split(value.asStr(), ",") {
+        local framed = format(" {} ", v)
+        if v.length() == 0 || !String(known).contains(framed.asStr()) {
+            return fail<Vec<String>>("E0740", format("`{}` is not a value of {}", v, flag), format("use a comma-separated list of:{}", known))
+        }
+        if !has(&out, v.asStr()) { out.push(v.clone()) }
+    }
+    return Result.Ok(out)
+}
+
+fn has(list: *Vec<String>, name: str) -> bool {
+    for v in list { if v.equals(name) { return true } }
+    return false
+}
+
+fn install(args: *Vec<String>) -> Done {
+    local arches: Vec<String> = Vec<String>()
+    local parts: Vec<String> = Vec<String>()
+    local accepted = false
+    local at: usize = 0
+    while at < args.length() {
+        local a = args.get(at)
+        at++
+        if a.equals("--accept-license") {
+            accepted = true
+        } else if (a.equals("--arch") || a.equals("--parts")) && at < args.length() {
+            if a.equals("--arch") { arches = listOf("--arch", args.get(at), " x64 arm64 x86 ")? } else { parts = listOf("--parts", args.get(at), " crt sdk wdk ")? }
+            at++
+        } else {
+            return fail<bool>("E0740", format("unexpected argument `{}`", a), String("see `xl sysroot help`"))
+        }
+    }
+    local all = parts.isEmpty()
+    if arches.isEmpty() { arches.push(String("x64")) }
+    if !accepted {
+        return fail<bool>("E0740", format("these libraries are under Microsoft's licenses: {} , {} , {}", SDK_LICENSE, WDK_LICENSE, VS_LICENSE), String("read them and add --accept-license if you accept them"))
+    }
+    if has(&parts, "wdk") && has(&arches, "x86") {
+        return fail<bool>("E0740", String("Microsoft has no driver libraries for x86"), String("leave out x86 or wdk"))
+    }
+    // Everything goes into `<root>.partial` first: a failed install changes nothing.
+    local root = windowsSysroot()
+    local partial = format("{}.partial", &root)
+    files.removeAll(&partial)
+    defer files.removeAll(&partial)
+    for arch in arches {
+        if all || has(&parts, "sdk") { installSdk(arch, &partial)? }
+        if (all && !arch.equals("x86")) || has(&parts, "wdk") { installWdk(arch, &partial)? }
+    }
+    if all || has(&parts, "crt") { installCrt(&arches, &partial)? }
+    for set in sets() {
+        for arch in arches {
+            local fresh = format("{}/{}/{}", &partial, *set, arch)
+            local to = format("{}/{}/{}", &root, *set, arch)
+            if !files.isDir(&fresh) { continue }
+            files.removeAll(&to)
+            local dir = parent(&to)
+            if !files.makeDirAll(&dir) || !files.rename(&fresh, &to) {
+                return fail<bool>("E0793", format("could not write {}", &to), String("check that XLANG_HOME is writable"))
+            }
+        }
+    }
+    println("installed: {}", &root)
+    return done()
+}
+
+fn list() -> Done {
+    local root = windowsSysroot()
+    println("windows: {}", &root)
+    local count = 0
+    for set in sets() {
+        local dir = join(&root, *set)
+        for arch in files.listDir(&dir) {
+            println("  {}/{}", *set, arch)
+            count++
+        }
+    }
+    if count == 0 { println("  (none)") }
+    return done()
+}
+
+fn remove() -> Done {
+    local root = windowsSysroot()
+    if !files.isDir(&root) {
+        println("nothing to remove")
+        return done()
+    }
+    if !files.removeAll(&root) { return fail<bool>("E0793", format("{} could not be removed", &root), String("check that XLANG_HOME is writable")) }
+    println("removed {}", &root)
+    return done()
+}
+
+/// `xl sysroot <command> ...`; `args` starts after `sysroot`.
+export fn sysrootMain(args: *Vec<String>) -> i32 {
+    if args.isEmpty() || args.get(0).equals("help") || args.get(0).equals("--help") || args.get(0).equals("-h") {
+        usage()
+        return args.isEmpty() ? 2 : 0
+    }
+    local rest: Vec<String> = Vec<String>()
+    for a, i in args { if i > 0 { rest.push(a.clone()) } }
+    local cmd = args.get(0)
+    if cmd.equals("install") { return finish(install(&rest)) }
+    if !rest.isEmpty() { return finish(fail<bool>("E0740", format("unexpected argument `{}`", rest.get(0)), String("see `xl sysroot help`"))) }
+    if cmd.equals("list") || cmd.equals("ls") { return finish(list()) }
+    if cmd.equals("remove") || cmd.equals("rm") { return finish(remove()) }
+    return finish(fail<bool>("E0740", format("unknown command `xl sysroot {}`", cmd), String("see `xl sysroot help`")))
+}

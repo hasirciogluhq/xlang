@@ -25,11 +25,12 @@ from "../core/problem" import Problem, Done, done, fail, finish, report
 from "../core/host" import join, joinS, parent, variable, exe
 from "../core/proc" import Line, call
 from "../pkg/manifest" import findManifest, importRootOf
+from "../sysroot/command" import windowsSysroot
 from "setup" import Setup, setupOf
 
 /// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
 /// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
-define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --explain --dump-layout "
+define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --explain --dump-layout --crt --sysroot --subsystem "
 
 /// A command line split into its parts.
 export class Request {
@@ -107,9 +108,36 @@ export fn compileLine(r: *Request, file: *String) -> Result<Line, Problem> {
     local l = Line(&s.tools.xlc)
     l.addS(file)
     for i in r.inputs { l.addS(i) }
-    for a in s.arguments() { l.addS(a) }
+    for a in s.arguments(!flagValue(&r.flags, "--emit").equals("driver")) { l.addS(a) }
     for f in r.flags { l.addS(f) }
+    local sysroot = windowsSysroot()
+    if needsSysroot(&r.flags) && files.isDir(&sysroot) { l.add("--sysroot").addS(&sysroot) }
     return Result.Ok(l)
+}
+
+/// The value of the option `name` in `flags`, written `--name=value` or `--name value`; the last one counts.
+fn flagValue(flags: *Vec<String>, name: str) -> String {
+    local out = String()
+    local joined = format("{}=", name)
+    for f, i in flags {
+        if f.equals(name) && i + 1 < flags.length() { out = flags.get(i + 1).clone() }
+        if f.startsWith(joined.asStr()) { out = f.slice(joined.length(), f.length() - joined.length()) }
+    }
+    return out
+}
+
+/// True for a Windows build that links Microsoft's libraries, a driver or one with the C runtime, and names none itself. On
+/// Windows the libraries of a developer prompt (`LIB`) come first.
+fn needsSysroot(flags: *Vec<String>) -> bool {
+    if flagValue(flags, "--sysroot").length() > 0 { return false }
+    local target = flagValue(flags, "--target")
+    #if os == "windows"
+    if variable("LIB").length() > 0 || (target.length() > 0 && !target.contains("windows")) { return false }
+    #else
+    if !target.contains("windows") { return false }
+    #endif
+    local crt = flagValue(flags, "--crt")
+    return flagValue(flags, "--emit").equals("driver") || crt.equals("static") || crt.equals("dynamic")
 }
 
 /// Runs xlc; its own diagnostics are the output, so a failed compile is only its exit status.
@@ -225,7 +253,7 @@ fn envJson(s: *Setup, file: *String, problem: *String) -> String {
     w.endArray()
     w.key("arguments")
     w.beginArray()
-    for a in s.arguments() { w.valueString(a.asStr()) }
+    for a in s.arguments(true) { w.valueString(a.asStr()) }
     w.endArray()
     w.key("missing")
     w.beginArray()

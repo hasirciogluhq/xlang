@@ -528,6 +528,84 @@ printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000
 run env XLANG_HOME="$(native "$work/home2")" "$xl" std install
 expect "a checksum mismatch is E0792" 1 "E0792"
 
+# --- xl sysroot: Microsoft's libraries, here small stand-ins from the mirror -------------------------------------------------------
+sysMirror="$mirror/sysroot"
+sys="$work/home/sysroot/windows"
+mkdir -p "$sysMirror"
+# pack <archive> <file in it>...: a ZIP whose files hold their own path.
+pack() {
+  local archive=$1 dir="$work/pack/zip" f
+  shift
+  rm -rf "$dir"
+  for f in "$@"; do
+    mkdir -p "$dir/$(dirname "$f")"
+    printf '%s' "$f" >"$dir/$f"
+  done
+  if [ "$windows" = 1 ]; then (cd "$dir" && 7z a -tzip -bd -bso0 "$(native "$archive")" .); else (cd "$dir" && zip -qr "$archive" .); fi
+}
+sdkPackage=microsoft.windows.sdk.cpp.x64.10.0.26100.6584.nupkg
+wdkPackage=microsoft.windows.wdk.x64.10.0.26100.6584.nupkg
+pack "$sysMirror/$sdkPackage" c/um/x64/Kernel32.Lib c/um/x64/notes.txt c/ucrt/x64/ucrt.lib c/ucrt_enclave/x64/ucrt.lib
+pack "$sysMirror/$wdkPackage" c/Lib/10.0.26100.0/km/x64/ntoskrnl.lib c/Lib/10.0.26100.0/km/x64/ucx/1.0/ucxstub.lib
+vc=Contents/VC/Tools/MSVC/14.44.1/lib
+pack "$sysMirror/old.vsix" "$vc/x64/old.lib"
+pack "$sysMirror/desktop.vsix" "$vc/x64/libcmt.lib" "$vc/x64/uwp/other.lib"
+pack "$sysMirror/store.vsix" "$vc/x64/OLDNAMES.LIB"
+for f in "$sdkPackage" "$wdkPackage"; do printf '%s  %s\n' "$(sha "$sysMirror/$f")" "$f"; done >"$sysMirror/checksums.txt"
+printf '{"channelItems":[{"id":"x","type":"Bootstrapper"},{"id":"m","type":"Manifest","payloads":[{"url":"https://example.invalid/a/VisualStudio.vsman"}]}]}' >"$sysMirror/channel"
+# item <id> <file>: one package of the manifest; Microsoft writes some hashes in upper case.
+item() { printf '{"id":"%s","payloads":[{"fileName":"p","sha256":"%s","url":"https://example.invalid/b/%s"}]}' "$1" "$(sha "$sysMirror/$2" | tr a-f A-F)" "$2"; }
+{
+  printf '{"packages":['
+  item Microsoft.VC.14.9.17.9.CRT.x64.Desktop.base old.vsix; printf ,
+  item Microsoft.VC.14.44.17.14.CRT.x64.Desktop.base desktop.vsix; printf ,
+  item Microsoft.VC.14.44.17.14.CRT.x64.Desktop.debug.base old.vsix; printf ,
+  item Microsoft.VC.14.44.17.14.CRT.x64.Store.base store.vsix
+  printf ']}'
+} >"$sysMirror/VisualStudio.vsman"
+
+run "$xl" sysroot install
+expect "sysroot install without the license is E0740" 1 "--accept-license"
+run "$xl" sysroot list
+expect "sysroot list with nothing installed" 0 "(none)"
+run "$xl" sysroot install --accept-license --arch x86 --parts wdk
+expect "sysroot has no x86 driver libraries" 1 "E0740"
+run "$xl" sysroot install --accept-license --arch mips
+expect "sysroot install of an unknown CPU is E0740" 1 "not a value of --arch"
+# Without a sysroot a build names none. The compiler is xl itself: only the command line matters.
+driver=("$xl" build "$hello" --emit=driver --target x86_64-pc-windows-msvc)
+run env XL_VERBOSE=1 XLC="$(native "$xl")" "${driver[@]}"
+[[ "$out" == *--sysroot* ]] && out="named" || out="not named"
+expect "a driver build without a sysroot" 2 "not named"
+run "$xl" sysroot install --accept-license
+expect "sysroot install" 0 "installed:"
+out=$(cd "$sys" && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+expect "sysroot install writes the libraries only" 0 "./crt/lib/x64/libcmt.lib ./crt/lib/x64/oldnames.lib ./sdk/lib/km/x64/ntoskrnl.lib ./sdk/lib/ucrt/x64/ucrt.lib ./sdk/lib/um/x64/kernel32.lib "
+[ -e "$sys.partial" ] && out="left" || out="clean"
+expect "sysroot install leaves no partial tree" 0 "clean"
+run "$xl" sysroot list
+expect "sysroot list" 0 "sdk/lib/km/x64"
+run env XL_VERBOSE=1 XLC="$(native "$xl")" "${driver[@]}"
+expect "a driver build gets the sysroot" 2 "--sysroot $(native "$work/home")/sysroot/windows"
+[[ "$out" == *"--import std"* ]] && out="imported" || out="not imported"
+expect "a driver does not take in the user-mode stdlib" 2 "not imported"
+run env XL_VERBOSE=1 XLC="$(native "$xl")" "${driver[@]}" --sysroot mine
+[[ "$out" == *sysroot/windows* ]] && out="replaced" || out="kept"
+expect "--sysroot of the command line wins" 2 "kept"
+run env XL_VERBOSE=1 XLC="$(native "$xl")" "$xl" build "$hello" --target x86_64-pc-windows-msvc
+[[ "$out" == *--sysroot* ]] && out="named" || out="not named"
+expect "a program without the C runtime needs no sysroot" 2 "not named"
+# A damaged package changes nothing.
+printf 'x' >>"$sysMirror/desktop.vsix"
+run "$xl" sysroot install --accept-license
+expect "a damaged C runtime is E0792" 1 "E0792"
+[ -f "$sys/crt/lib/x64/libcmt.lib" ] && [ ! -e "$sys.partial" ] && out="kept" || out="lost"
+expect "a failed install keeps the installed tree" 1 "kept"
+run "$xl" sysroot remove
+expect "sysroot remove" 0 "removed"
+[ -e "$sys" ] && out="left" || out="gone"
+expect "sysroot remove deletes the tree" 0 "gone"
+
 # --- xl self-update -----------------------------------------------------------------------------------------------------------------
 xlDir="$mirror/hasirciogluhq/xlang/v99.0.0"
 mkdir -p "$work/pack/xl" "$work/bin"

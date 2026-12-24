@@ -79,14 +79,18 @@ export class Setup {
         return done()
     }
 
-    /// Every xlc argument but the source file: the stdlib and its features, the edition, the module roots and the local flags.
-    fn arguments(self) -> Vec<String> {
+    /// Every xlc argument but the source file: the stdlib and its features, the edition, the module roots and the local flags. Without
+    /// `runtime` the stdlib can be imported by name but is not part of every module: a Windows driver has no use for an allocator
+    /// and a console of user mode, and would not load with them.
+    fn arguments(self, runtime: bool) -> Vec<String> {
         local out: Vec<String> = Vec<String>()
         out.push(String("-M"))
         out.push(format("std={}", &self.tools.std))
-        out.push(String("--import"))
-        out.push(String("std"))
-        out.push(String("-DfeatureDefaultAllocator=true"))
+        if runtime {
+            out.push(String("--import"))
+            out.push(String("std"))
+            out.push(String("-DfeatureDefaultAllocator=true"))
+        }
         if self.edition.length() > 0 {
             out.push(String("--edition"))
             out.push(self.edition.clone())
