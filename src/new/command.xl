@@ -4,13 +4,16 @@
 //   xl new lib                 a library project in lib/
 //   xl init [main|lib]         the project in the current directory
 //
-// A main project gets xlang.toml (`[package] root = "src"`), src/main.xl and .gitignore; a library gets xlang.toml,
-// src/lib.xl, src/index.xl (the import root re-exporting the modules, xlang-docs/compiler/packages.md) and .gitignore.
+// A main project gets xlang.toml (`[package] root = "src"` and the language edition), src/main.xl and .gitignore; a library gets
+// xlang.toml, src/lib.xl, src/index.xl (the import root re-exporting the modules, xlang-docs/compiler/packages.md) and .gitignore.
 // When the kind is not given and stdin is a terminal, xl asks; without a terminal (a script, CI) the kind is main.
 from "std" import String, Vec, Option, print, println, format, files, stdin
 from "../core/problem" import Done, done, fail, finish
 from "../core/host" import join, joinS
 from "../core/store" import writeAtomic
+
+/// The newest language edition (xlc docs/editions.md): a new project starts in it and keeps it when a later one appears.
+define EDITION = "2027-q1-merve"
 
 export fn newMain(cmd: *String, args: *Vec<String>) -> i32 {
     return finish(scaffold(cmd, args))
@@ -133,7 +136,7 @@ fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
     if !files.makeDirAll(&src) {
         return fail<bool>("E0740", format("{} could not be created", &src), String("check the permissions of the directory"))
     }
-    local toml = format("# The manifest of {} (https://hasirciogluhq.github.io/xlang/compiler/packages/).\n[package]\nname = \"{}\"\nroot = \"src\"\n\n[dependencies]\n", &name, &name)
+    local toml = format("# The manifest of {} (https://hasirciogluhq.github.io/xlang-docs/compiler/packages/).\n[package]\nname = \"{}\"\nroot = \"src\"\nedition = \"{}\"\n\n[dependencies]\n", &name, &name, EDITION)
     writeAtomic(&manifest, &toml)?
     local ignore = String("# the package cache of xl\n.xlang/\n")
     local ignorePath = join(&dir, ".gitignore")

@@ -40,23 +40,16 @@ fn Pay(p: IProvider, a: i32, pl: String) {
     p.pay(a, pl)
 }
 
-fn process() -> *u64 {
+fn process() {
     local stripe := LoadProvider(String("Stripe"))
     local paypal := LoadProvider(String("PayPal"))
     local brainTree := LoadProvider(String("BrainTree"))
 
-    local name := stripe.getName()
-
     Pay(stripe, 3, String("Poor"))
     Pay(paypal, 20, String("Pro"))
     Pay(brainTree, 300, String("Legend"))
-
-    return &stripe as *u64
 }
 
 @entry fn main() {
-    local address := process()
-
-    // dangling pointer
-    println("address: 0x{}", address as usize)
+    process()
 }

@@ -9,14 +9,16 @@
 //
 // so each result is printed while the others still run. A program that dies inside a test leaves its `run` line last: that
 // test is reported failed and the program is started again with `--from=I+1` for the rest. A test that both roots reach (a
-// library module `main.xl` imports) is reported once, by its site. A compiler without `--test` runs no inline tests.
+// library module `main.xl` imports) is reported once, by its site. The runner is the stdlib's (std/testing/inline.xl); with a
+// stdlib that has none, xl says that the inline tests are skipped.
 from "std" import String, Vec, Option, Result, println, format, files, fsReadAllString, jsonString, jsonInt
 from "std/os/process" import Stdio
 from "../core/problem" import Problem
 from "../core/host" import join, joinS, exe
-from "../core/proc" import Line, capture
+from "../core/proc" import Line
 from "../pkg/manifest" import findManifest, importRootOf
 from "command" import Request, compileLine
+from "setup" import setupOf
 
 define FIELD_MAX = 4096          // bytes of one JSON string field read back
 
@@ -63,14 +65,18 @@ export fn inlineRoots() -> Result<Vec<String>, Problem> {
     return Result.Ok(out)
 }
 
-/// True when the compiler of `build` (the command line xl would run) knows `--test`.
-fn knowsTest(build: *Line) -> bool {
-    local help = Line(&build.program)
-    help.add("--help")
-    switch capture(&help, "E0790") {
-        case Result.Ok(text) { return text.contains("--test ") }
-        case Result.Err(p) { return false }
+/// The stdlib a build of `root` uses when it has no inline test runner (it registers no `testMain` role); empty otherwise,
+/// also when the build environment is broken, which the build itself reports.
+fn stdWithoutRunner(request: *Request, root: *String) -> String {
+    switch setupOf(root, &request.std) {
+        case Result.Ok(s) {
+            local index = join(&s.tools.std, "index.xl")
+            local runner = join(&s.tools.std, "testing/inline.xl")
+            if files.exists(&index) && !files.exists(&runner) { return s.tools.std.clone() }
+        }
+        case Result.Err(p) { }
     }
+    return String()
 }
 
 /// One string field of a JSON line, "" when it is missing.
@@ -168,10 +174,16 @@ fn runFrom(st: *InlineStyle, r: *InlineResult, seen: *Vec<String>, program: *Str
 }
 
 /// Builds and runs the inline tests of every root in `roots` (`request` carries the flags and program arguments of
-/// `xl test`); `dir` is a scratch directory. A compiler without `--test` runs none.
+/// `xl test`); `dir` is a scratch directory.
 export fn runInline(st: *InlineStyle, request: *Request, roots: *Vec<String>, dir: *String) -> InlineResult {
     local r = InlineResult()
     local seen = Vec<String>()
+    if roots.isEmpty() { return r }
+    local std = stdWithoutRunner(request, roots.get(0))
+    if std.length() > 0 {
+        println("inline tests skipped: the stdlib {} has no test runner; run `xl std update`", &std)
+        return r
+    }
     for root, i in roots {
         local build = Line("")
         switch compileLine(request, root) {
@@ -181,7 +193,6 @@ export fn runInline(st: *InlineStyle, request: *Request, roots: *Vec<String>, di
                 continue
             }
         }
-        if i == 0 && !knowsTest(&build) { return r }
         local leaf = format("inline{}", i)
         local name = exe(leaf.asStr())
         local program = joinS(dir, &name)

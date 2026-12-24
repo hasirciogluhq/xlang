@@ -92,12 +92,12 @@ The commands are documented in [the xl tool](xlang-docs/src/content/docs/compile
 ```bash
 cd src
 xlc main.xl -M std=../xl-std/src --import std -DfeatureDefaultAllocator=true '-DxlVersion="1.0.0-dev"' -O2 -o ../xl
-cd .. && test/run.sh ./xl "$(command -v xlc)" xl-std
+cd .. && test/run.sh ./xl "$(command -v xlc)" xl-std/src
 ```
 
 ## Status
 
-`xl` is at `1.0.0-rc.1`, a release candidate; the language and the compiler are pre-1.0. The `development` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md).
+`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `development` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md).
 
 ## Releases
 

@@ -22,7 +22,7 @@ fn printAddress(v: u32) {
         return 2
     }
     local host: *u8 = argv[1]
-    local addrs: [u32; MAX_ADDRS]
+    local addrs: [u32; MAX_ADDRS] = [0; MAX_ADDRS]
     local count: usize = dnsResolveAll(host, &addrs[0], MAX_ADDRS)
     if count == 0 {
         print("no IPv4 address found\n")
@@ -34,7 +34,7 @@ fn printAddress(v: u32) {
         print("\n")
         i = i + 1
     }
-    local query: [u8; 512]
+    local query: [u8; 512] = [0; 512]
     local name: str = fromC(host)
     local n: isize = dnsBuildQuery(0x2a2a, host, name.len, 1, &query[0], 512)
     if n < 0 {

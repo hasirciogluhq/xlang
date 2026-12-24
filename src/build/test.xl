@@ -383,6 +383,10 @@ fn jobsOf(o: *Options, chosen: *Vec<String>, dir: *String) -> Result<Vec<Job>, P
     local jobs: Vec<Job> = Vec<Job>()
     local userColor = false
     for f in o.request.flags { if f.startsWith("--color") { userColor = true } }
+    // Each xlc would start one thread per CPU; the compilers that run side by side share the CPUs instead.
+    local cpus = cpuCount() as usize
+    local together = o.jobs < chosen.length() ? o.jobs : chosen.length()
+    local threads = format("-j{}", together > 0 && together < cpus ? cpus / together : 1)
     for f, i in chosen {
         local leaf = format("t{}", i)
         local at = joinS(dir, &leaf)
@@ -390,7 +394,7 @@ fn jobsOf(o: *Options, chosen: *Vec<String>, dir: *String) -> Result<Vec<Job>, P
         local name = exe("test")
         local program = joinS(&at, &name)
         local build = compileLine(&o.request, f)?
-        build.add("-o").addS(&program)
+        build.add("-o").addS(&program).addS(&threads)
         // std/testing colors its report unless xlTestNoColor is defined; xlc colors only a terminal, and its output goes to a log.
         if !o.color { build.add("-DxlTestNoColor") } else if !userColor { build.add("--color=always") }
         local run = Line(&program)
