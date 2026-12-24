@@ -13,6 +13,7 @@
 #                                             latest-stable  the newest stable
 #                                             latest-rc      the newest pre-release
 #                                             <tag>          that release (v1.0.0, 1.0.0-rc.1)
+#                                           the first three pass over a release with no binary for this machine
 #   --dir <path>        XL_INSTALL_DIR      where `xl` is placed (default: $HOME/.local/bin)
 #   -h, --help
 #
@@ -69,11 +70,13 @@ else fail "sha256sum or shasum is required to verify the download"; fi
 case "$version" in
   latest | latest-stable | latest-rc)
     step "Looking up the $version release"
-    # Published releases as "<tag> stable|rc <published_at>" lines, sorted newest first: the API does not order them by date
-    # (rc.9 comes before rc.10). In each release object "tag_name" comes before "prerelease" and "published_at"; assets carry
-    # no "published_at", and drafts are not visible without a token (https://docs.github.com/en/rest/releases/releases#list-releases).
+    # Published releases with an archive for this machine as "<tag> stable|rc <published_at>" lines, sorted newest first: the API
+    # does not order them by date (rc.9 comes before rc.10), and not every release ships every OS. In each release object
+    # "tag_name" comes before "prerelease" and "published_at", and the assets with their "name" come last; assets carry no
+    # "published_at", and drafts are not visible without a token (https://docs.github.com/en/rest/releases/releases#list-releases).
     list=$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases?per_page=100" |
-      awk -F'"' '/"tag_name":/ { tag = $4 } /"prerelease":/ { kind = (/true/ ? "rc" : "stable") } /"published_at":/ { print tag, kind, $4 }' |
+      awk -F'"' -v host="_${os}_${arch}.tar.gz" '/"tag_name":/ { tag = $4 } /"prerelease":/ { kind = (/true/ ? "rc" : "stable") }
+        /"published_at":/ { date = $4 } /"name":/ && $4 == "xl_" substr(tag, 2) host { print tag, kind, date }' |
       sort -r -k3) ||
       fail "could not list the releases of $REPO (is the network reachable?)"
     pick() { awk -v k="$1" 'k == "any" || $2 == k { print $1; exit }' <<<"$list"; }
@@ -82,7 +85,7 @@ case "$version" in
       latest-stable) tag=$(pick stable) ;;
       latest-rc) tag=$(pick rc) ;;
     esac
-    [ -n "$tag" ] || fail "$REPO has no $version release yet"
+    [ -n "$tag" ] || fail "$REPO has no $version release for $os $arch yet"
     ;;
   *) tag="v${version#v}" ;;
 esac

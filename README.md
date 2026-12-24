@@ -42,6 +42,8 @@ Clone with `git clone --recurse-submodules https://github.com/hasirciogluhq/xlan
 
 Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The installer puts the newest `xl` into `~/.local/bin` and verifies every archive against the release's `checksums.txt`; it installs nothing but `xl`. The compiler and the stdlib come afterwards: `xl lc install` and `xl std install` put them under `~/.xlang`.
 
+<!-- x-release-please-start-version -->
+
 ```bash
 curl -fsSL https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.10/install.sh | bash
 ```
@@ -49,6 +51,8 @@ curl -fsSL https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.10
 ```powershell
 irm https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.10/install.ps1 | iex   # Windows
 ```
+
+<!-- x-release-please-end -->
 
 `bash -s -- --version latest-rc` (or `latest-stable`, or a tag) picks another release.
 
@@ -94,6 +98,10 @@ cd .. && test/run.sh ./xl "$(command -v xlc)" xl-std/src
 ## Status
 
 `xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `development` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md).
+
+## Releases
+
+Releases are made by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/) on `development` (`feat(pkg): ...`, `fix(lc): ...`). It keeps a release pull request open; merging it writes `CHANGELOG.md`, sets the tag in the install commands above, tags the merge commit and starts `.github/workflows/release.yml`, which tests the tag, attaches the archives and publishes the release, a draft until then.
 
 ## Contributing
 

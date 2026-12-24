@@ -26,7 +26,7 @@ Behavior changes on `development` remove the old form completely; there are no c
 
 ## Commits
 
-Use the imperative mood and an English subject of at most 72 characters; explain the why in the body.
+Write [Conventional Commits](https://www.conventionalcommits.org/) with the area as the scope (`feat(pkg): ...`, `fix(lc): ...`): an English subject of at most 72 characters in the imperative mood, the why in the body. release-please builds the version and `CHANGELOG.md` from them; neither is edited by hand.
 
 ## Security and conduct
 
