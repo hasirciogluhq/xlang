@@ -1,0 +1,236 @@
+// Where Microsoft publishes the libraries of a Windows sysroot, and which file of which archive goes where. The tree is laid out as
+// `xwin splat` does (https://github.com/Jake-Shadle/xwin), one of the two layouts `xlc --sysroot` reads:
+//
+//     crt/lib/<arch>/          the C runtime (libcmt, msvcrt, vcruntime, oldnames)
+//     sdk/lib/ucrt/<arch>/     the universal C runtime
+//     sdk/lib/um/<arch>/       the import libraries of user mode (kernel32, user32, ...)
+//     sdk/lib/km/<arch>/       those of kernel mode (ntoskrnl, hal, fltmgr, ...)
+//
+// - The SDK and the WDK are NuGet packages: `https://api.nuget.org/v3-flatcontainer/<id>/<version>/<id>.<version>.nupkg`, a ZIP
+//   (https://learn.microsoft.com/nuget/api/package-base-address-resource). Their version and SHA-256 are fixed here.
+// - The C runtime is on no package feed. It comes from the Visual Studio 2022 channel as the Visual Studio installer gets it: the
+//   channel file names the package manifest, and the manifest names each `.vsix` (a ZIP) with its SHA-256. The hash the channel
+//   states for the manifest itself never matches, so the manifest is trusted by its HTTPS origin alone.
+//
+// `$XLANG_MIRROR` replaces both with the files of `<mirror>/sysroot/`, by the last part of their URL. The mirror's `checksums.txt`
+// then holds the hashes of the NuGet packages.
+from "std" import String, Vec, Option, Result, Client, errorText, JsonSpan, jsonMembers, jsonPointerGet, jsonText, jsonValid
+from "std" import split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, zip, println
+from "../core/problem" import Problem, Done, done, fail
+from "../core/host" import variable, join, joinS, parent
+from "../core/release" import sha256Hex
+
+export define SDK_VERSION = "10.0.26100.6584"
+define NUGET = "https://api.nuget.org/v3-flatcontainer"
+define VS_CHANNEL = "https://aka.ms/vs/17/release/channel"
+
+/// The licenses the user accepts with `--accept-license`: the SDK's, the WDK's (LICENSE.txt of its package) and Visual Studio's.
+export define SDK_LICENSE = "https://aka.ms/WinSDKLicenseURL"
+export define WDK_LICENSE = "https://www.nuget.org/packages/Microsoft.Windows.WDK.x64/10.0.26100.6584/License"
+export define VS_LICENSE = "https://go.microsoft.com/fwlink/?LinkId=2086102"
+
+/// The NuGet package `id`, checked. The table holds the SHA-256 of every package at SDK_VERSION; there is no WDK for x86.
+fn fetchPackage(id: *String) -> Result<String, Problem> {
+    local packages = [
+        ("microsoft.windows.sdk.cpp.x64", "c29ce7a4641cb37ee32ebb8078cc65cfbabc7025076bcfba869039204b1e960d"),
+        ("microsoft.windows.sdk.cpp.arm64", "ac06922186fdd75e4ff1033a304ea629d7917bd0ca85e483762f8109584ccfc4"),
+        ("microsoft.windows.sdk.cpp.x86", "47bfc24ae5d594b62154acc062e04f7a0e54ff1534a50659f71cb40e878ee9cf"),
+        ("microsoft.windows.wdk.x64", "c393d03dfb640b5c92f546b32f6770ef68cd3aaf691956e7d66d8e2c28a1b55e"),
+        ("microsoft.windows.wdk.arm64", "e705b2a63eab891def8f98087666f93e8f21da8e3b5def81a624b83fef5bdae9")
+    ]
+    for p in packages {
+        local (known, hash) = *p
+        if !id.equals(known) { continue }
+        local name = format("{}.{}.nupkg", id, SDK_VERSION)
+        local url = format("{}/{}/{}/{}", NUGET, id, SDK_VERSION, &name)
+        println("downloading {}", &name)
+        local want = expected(&name, hash)?
+        local data = download(&url)?
+        return verified(data, &want, &name)
+    }
+    return fail<String>("E0740", format("there is no package {}", id), String("the WDK has x64 and arm64 only"))
+}
+
+/// The bytes at `url`.
+fn download(url: *String) -> Result<String, Problem> {
+    local mirror = variable("XLANG_MIRROR")
+    if mirror.length() > 0 {
+        local parts = split(url.asStr(), "/")
+        local dir = join(&mirror, "sysroot")
+        local file = joinS(&dir, parts.get(parts.length() - 1))
+        if !files.exists(&file) { return fail<String>("E0791", format("{} is missing", &file), String("check XLANG_MIRROR")) }
+        return Result.Ok(fsReadAllString(file.cstr()))
+    }
+    local client = Client()
+    client.timeoutMs = 120000
+    local why = String("no response")
+    switch client.get(url) {
+        case Result.Err(e) { why = errorText(e) }
+        case Result.Ok(r) {
+            if r.ok() { return Result.Ok(r.body.clone()) }
+            why = format("HTTP {}", r.status)
+        }
+    }
+    return fail<String>("E0791", format("could not download {}: {}", url, &why), String("check the network"))
+}
+
+/// `data`, or E0792 when its SHA-256 is not `want`.
+fn verified(data: String, want: *String, name: *String) -> Result<String, Problem> {
+    local have = sha256Hex(&data)
+    local lower = want.toLowerAscii()
+    if have.equals(&lower) { return Result.Ok(data) }
+    return fail<String>("E0792", format("{} has sha256 {}, expected {}", name, &have, &lower), String("download again; if it persists, report it"))
+}
+
+/// The hash of the package file `name`: `pinned`, or the one in the mirror's checksums.txt.
+fn expected(name: *String, pinned: str) -> Result<String, Problem> {
+    if variable("XLANG_MIRROR").length() == 0 { return Result.Ok(String(pinned)) }
+    local list = String("checksums.txt")
+    local sums = download(&list)?
+    for line in split(sums.asStr(), "\n") {
+        local fields = splitAsciiWhitespace(line.asStr())
+        if fields.length() == 2 && fields.get(1).equals(name) { return Result.Ok(fields.get(0).clone()) }
+    }
+    return fail<String>("E0792", format("checksums.txt has no entry for {}", name), String("check XLANG_MIRROR"))
+}
+
+/// Writes every library of the ZIP `archive` that lies directly in a directory ending in `inner` into `dest`. Microsoft spells one
+/// name differently in every package (`Kernel32.Lib`, `ARM64`), so directories compare without case and file names become lower case.
+fn unpackLibraries(archive: *String, name: *String, inner: *String, dest: *String) -> Done {
+    if !files.makeDirAll(dest) { return notWritten(dest) }
+    local count = 0
+    switch zip.list(archive) {
+        case Result.Err(e) { return fail<bool>("E0792", format("{} is not a ZIP archive", name), String("download again")) }
+        case Result.Ok(entries) {
+            for e in entries {
+                local path = e.name.toLowerAscii()
+                local dir = parent(&path)
+                if !path.endsWith(".lib") || !dir.endsWith(inner.asStr()) { continue }
+                local parts = split(path.asStr(), "/")
+                local file = joinS(dest, parts.get(parts.length() - 1))
+                switch zip.contents(archive, e) {
+                    case Result.Err(why) { return fail<bool>("E0792", format("{} in {} is damaged", &path, name), String("download again")) }
+                    case Result.Ok(data) { if !fsWrite(file.cstr(), data.asStr()) { return notWritten(&file) } }
+                }
+                count++
+            }
+        }
+    }
+    if count == 0 { return fail<bool>("E0793", format("{} has no {}/*.lib", name, inner), String("report it: Microsoft changed the package")) }
+    return done()
+}
+
+fn notWritten(path: *String) -> Done {
+    return fail<bool>("E0793", format("could not write {}", path), String("check that XLANG_HOME is writable and the disk has space"))
+}
+
+/// The user-mode libraries of the Windows SDK for `arch` into `dest`.
+export fn installSdk(arch: *String, dest: *String) -> Done {
+    local id = format("microsoft.windows.sdk.cpp.{}", arch)
+    local data = fetchPackage(&id)?
+    for set in ["um", "ucrt"] {
+        local inner = format("c/{}/{}", *set, arch)
+        local to = format("{}/sdk/lib/{}/{}", dest, *set, arch)
+        unpackLibraries(&data, &id, &inner, &to)?
+    }
+    return done()
+}
+
+/// The kernel-mode libraries of the WDK for `arch` into `dest`.
+export fn installWdk(arch: *String, dest: *String) -> Done {
+    local id = format("microsoft.windows.wdk.{}", arch)
+    local data = fetchPackage(&id)?
+    local inner = format("/km/{}", arch)
+    local to = format("{}/sdk/lib/km/{}", dest, arch)
+    return unpackLibraries(&data, &id, &inner, &to)
+}
+
+/// The text of the member `pointer` of the JSON value `t[v.at..v.end)`; empty when it has none.
+fn textAt(t: *String, v: *JsonSpan, pointer: str) -> String {
+    local value = t.slice(v.at, v.end - v.at)
+    local p = String(pointer)
+    local at = jsonPointerGet(&value, &p)
+    return jsonText(&value, at.at, at.end)
+}
+
+/// The elements of the array `pointer` of the document `t`.
+fn elements(t: *String, pointer: str) -> Vec<JsonSpan> {
+    local p = String(pointer)
+    local at = jsonPointerGet(t, &p)
+    if at.end == at.at || t.at(at.at) != b'[' { return Vec<JsonSpan>() }
+    return jsonMembers(t, at.at)
+}
+
+/// The package manifest of the newest Visual Studio 2022.
+fn fetchManifest() -> Result<String, Problem> {
+    local url = String(VS_CHANNEL)
+    println("downloading the Visual Studio package list")
+    local channel = download(&url)?
+    for item in elements(&channel, "/channelItems") {
+        if !textAt(&channel, item, "/type").equals("Manifest") { continue }
+        local at = textAt(&channel, item, "/payloads/0/url")
+        if at.length() == 0 { continue }
+        local manifest = download(&at)?
+        if jsonValid(&manifest) { return Result.Ok(manifest) }
+        break
+    }
+    return fail<String>("E0793", String("the Visual Studio channel has no package list"), String("report it: Microsoft changed the channel"))
+}
+
+/// The version in the package id `Microsoft.VC.<version>.CRT.<arch>.<flavor>.base` as its numbers; none for any other id.
+fn crtVersion(id: *String, tail: *String) -> Vec<u64> {
+    local out: Vec<u64> = Vec<u64>()
+    local head = "microsoft.vc."
+    if !id.startsWith(head) || !id.endsWith(tail.asStr()) || id.length() <= head.len + tail.length() { return out }
+    local version = id.slice(head.len, id.length() - head.len - tail.length())
+    for part in split(version.asStr(), ".") {
+        local n: u64 = 0
+        for c in part.asStr() {
+            if c < b'0' || c > b'9' { return Vec<u64>() }
+            n = n * 10 + (c - b'0') as u64
+        }
+        out.push(n)
+    }
+    return out
+}
+
+fn older(a: *Vec<u64>, b: *Vec<u64>) -> bool {
+    for x, i in a {
+        if i >= b.length() { return false }
+        if *x != *b.get(i) { return *x < *b.get(i) }
+    }
+    return a.length() < b.length()
+}
+
+/// The C runtime libraries of the newest compiler for each of `arches` into `dest`. `Desktop` holds the runtime itself, `Store`
+/// adds oldnames.lib, which C objects ask for by default.
+export fn installCrt(arches: *Vec<String>, dest: *String) -> Done {
+    local manifest = fetchManifest()?
+    local packages = elements(&manifest, "/packages")
+    for arch in arches {
+        for flavor in ["desktop", "store"] {
+            local tail = format(".crt.{}.{}.base", arch, *flavor)
+            local best: Vec<u64> = Vec<u64>()
+            local url = String()
+            local hash = String()
+            for p in packages {
+                local id = textAt(&manifest, p, "/id").toLowerAscii()
+                local version = crtVersion(&id, &tail)
+                if version.isEmpty() || !older(&best, &version) { continue }
+                best = version
+                url = textAt(&manifest, p, "/payloads/0/url")
+                hash = textAt(&manifest, p, "/payloads/0/sha256")
+            }
+            if url.length() == 0 {
+                return fail<bool>("E0793", format("Visual Studio lists no C runtime for {}", arch), String("leave it out with `--parts sdk,wdk`"))
+            }
+            local name = format("the C runtime ({} {})", arch, *flavor)
+            println("downloading {}", &name)
+            local data = verified(download(&url)?, &hash, &name)?
+            local inner = format("/lib/{}", arch)
+            local to = format("{}/crt/lib/{}", dest, arch)
+            unpackLibraries(&data, &name, &inner, &to)?
+        }
+    }
+    return done()
+}

@@ -15,7 +15,8 @@
 #   %LOCALAPPDATA%\xlang and $XL_INSTALL_DIR   xl.exe, the xl.old.exe kept by `xl self-update`, and their user PATH entries
 #   xl.exe, xlc.exe on PATH                     only a file whose bytes carry the xlang marker (`hasirciogluhq` for xl,
 #                                               `_xl_initAll` for xlc)
-#   $XLANG_HOME                                 the compilers and stdlibs of `xl lc` and `xl std` (default %USERPROFILE%\.xlang)
+#   $XLANG_HOME                                 the compilers and stdlibs of `xl lc` and `xl std` and the Windows libraries of
+#                                               `xl sysroot` (default %USERPROFILE%\.xlang)
 #   %TEMP%\xl-install-*                         left by an interrupted install.ps1
 #   editors                                     the `xlang.xlang` extension of VS Code, VS Code Insiders, VSCodium and Cursor
 # A project's own `.xlang\cache` belongs to the project and is left alone (`xl pkg clean` empties it).
@@ -67,7 +68,7 @@ foreach ($name in 'xl', 'xlc') {
 # The toolchain of `xl lc` and `xl std` (src/lc/toolchain.xl).
 foreach ($h in @($env:XLANG_HOME, (Join-Path $env:USERPROFILE '.xlang')) | Where-Object { $_ } | Select-Object -Unique) {
     if (-not (Test-Path $h)) { continue }
-    $installed = (@('xlc', 'std') | ForEach-Object { Get-ChildItem -Directory -ErrorAction SilentlyContinue (Join-Path $h $_) | ForEach-Object { "$($_.Parent.Name)/$($_.Name)" } }) -join ' '
+    $installed = (@('xlc', 'std', 'sysroot') | ForEach-Object { Get-ChildItem -Directory -ErrorAction SilentlyContinue (Join-Path $h $_) | ForEach-Object { "$($_.Parent.Name)/$($_.Name)" } }) -join ' '
     Add-Item 'dir' $h "$h  ($(Get-Size $h); $(if ($installed) { $installed } else { 'no releases' }))"
 }
 
