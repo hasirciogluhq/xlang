@@ -2,8 +2,8 @@
 //
 // The file is kept as its lines. Reading records, for each dependency, the line it is on; an edit replaces that one line (keeping
 // its trailing comment) or inserts one, so comments, blank lines, order and every other table survive byte for byte. Only
-// `[dependencies]` and the `root` key of `[package]` are interpreted; other tables and keys (`[package] name`, `[std]`,
-// `[[native]]`) are carried as text.
+// `[dependencies]` and the keys `root` and `edition` of `[package]` are interpreted; other tables and keys (`[package] name`,
+// `[fmt]`) are carried as text.
 from "std" import String, Vec, Option, Result, split, format, fsReadAllString, files
 from "../core/problem" import Problem, Done, done, fail
 from "../core/store" import writeAtomic
@@ -133,6 +133,7 @@ export class Manifest {
     lines: Vec<String>
     deps: Vec<Dep>
     sourceRoot: String     // `[package] root`: where the package's imports resolve, relative to the manifest; empty for its directory
+    edition: String        // `[package] edition`: the language edition of the package's modules; empty when it names none
     header: i64            // line of `[dependencies]`, -1 when there is none
     last: i64              // last non-blank line of that table
 
@@ -157,11 +158,12 @@ export class Manifest {
         return self.sourceRoot.length() > 0 ? joinS(&dir, &self.sourceRoot) : dir
     }
 
-    /// Reads `[dependencies]` and `[package] root` from `lines`. `project` allows `latest` and `branch` (a package's own manifest
-    /// must pin).
+    /// Reads `[dependencies]`, `[package] root` and `[package] edition` from `lines`. `project` allows `latest` and `branch` (a
+    /// package's own manifest must pin).
     fn parse(self, project: bool) -> Done {
         self.deps.clear()
         self.sourceRoot.clear()
+        self.edition.clear()
         self.header = -1
         self.last = -1
         local inDeps = false
@@ -179,17 +181,25 @@ export class Manifest {
                 continue
             }
             if inPackage {
-                local isRoot = false
+                local key = String()
                 switch s.key() {
-                    case Option.Some(k) { isRoot = k.equals("root") }
+                    case Option.Some(k) { key = k.clone() }
                     case Option.None { }
                 }
-                if !isRoot { continue }      // other `[package]` keys are informational
+                if !key.equals("root") && !key.equals("edition") { continue }      // other `[package]` keys are informational
                 if !s.eat(61) { return self.bad<bool>(i, String("has no `=`")) }
+                local value = String()
                 switch s.string() {
-                    case Option.Some(v) { self.sourceRoot = v.clone() }
+                    case Option.Some(v) { value = v.clone() }
                     case Option.None { return self.bad<bool>(i, String("needs a string value")) }
                 }
+                if key.equals("edition") {
+                    // xlc owns the list of editions and refuses an unknown name; here it only has to be one word.
+                    if value.length() == 0 || value.contains(" ") || value.contains("=") { return self.bad<bool>(i, String("must name an edition, e.g. \"2027-q1-merve\"")) }
+                    self.edition = value
+                    continue
+                }
+                self.sourceRoot = value
                 while self.sourceRoot.endsWith("/") { self.sourceRoot = self.sourceRoot.slice(0, self.sourceRoot.length() - 1) }
                 if self.sourceRoot.equals(".") { self.sourceRoot.clear() }
                 else if !checkRoot(&self.sourceRoot) { return self.bad<bool>(i, String("must name a relative directory inside the package")) }
