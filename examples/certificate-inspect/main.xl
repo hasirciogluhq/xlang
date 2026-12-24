@@ -22,11 +22,11 @@ fn firstDer(text: *u8, n: usize, label: *u8, der: *u8) -> usize {
 
 /// The serial number bytes of a certificate: the INTEGER after the optional [0] version field of the TBSCertificate.
 fn serialOf(c: *Cert, out: *u8) -> usize {
-    local t: Tlv
+    local t = Tlv { }
     if !derRead(c.tbs, c.tbsLen, &t) { return 0 }
     local body: *u8 = t.body
     local len: usize = t.len
-    local first: Tlv
+    local first = Tlv { }
     if !derRead(body, len, &first) { return 0 }
     if first.tag == 0xa0 {
         local rest: usize = first.total
@@ -59,15 +59,15 @@ fn yesNo(b: bool) -> *u8 {
     }
     local der: *u8 = currentAllocator.alloc(BUF, 1) as *u8
     local dl: usize = firstDer(text, n as usize, "CERTIFICATE", der)
-    local cert: Cert
+    local cert = Cert { }
     if dl == 0 || !x509Parse(&cert, der, dl) {
         print("no parsable certificate in the file\n")
         return 1
     }
     local now: i64 = sysClockSeconds()
-    local fp: [u8; 32]
+    local fp: [u8; 32] = [0; 32]
     x509FingerprintSha256(&cert, &fp[0])
-    local hex: [u8; 64]
+    local hex: [u8; 64] = [0; 64]
     hexEncode(&fp[0], 32, &hex[0])
     print("subject DER bytes: ")
     print(x509SubjectDer(&cert).len)
@@ -90,16 +90,12 @@ fn yesNo(b: bool) -> *u8 {
         local rn: isize = readFile(argv[2], rootText)
         local rootDer: *u8 = currentAllocator.alloc(BUF, 1) as *u8
         local rdl: usize = firstDer(rootText, rn as usize, "CERTIFICATE", rootDer)
-        local root: Cert
+        local root = Cert { }
         if rdl == 0 || !x509Parse(&root, rootDer, rdl) {
             print("no parsable root certificate\n")
             return 1
         }
-        local chain: [Cert; 1]
-        chain[0] = cert
-        local roots: [Cert; 1]
-        roots[0] = root
-        local valid: bool = x509ChainVerify(&chain[0], 1, &roots[0], 1, now)
+        local valid: bool = x509ChainVerify(&cert, 1, &root, 1, now)
         print("chain to root:     ")
         print(yesNo(valid))
         print("\n")

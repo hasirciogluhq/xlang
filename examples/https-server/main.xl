@@ -17,13 +17,13 @@ define DEFAULT_PORT = 8443
     local port: u16 = DEFAULT_PORT
     if argc >= 4 {
         local v: u64 = 0
-        if !toU64(fromC(argv[3]), &v) || v == 0 || v > 65535 {
+        if !toU64(&String(fromC(argv[3])), &v) || v == 0 || v > 65535 {
             print("the port must be 1 to 65535\n")
             return 2
         }
         port = v as u16
     }
-    local cred: TlsCredentials
+    local cred = TlsCredentials { }
     local rc: i32 = tlsLoadCredentials(&cred, argv[1], argv[2])
     if rc != TLS_OK {
         print("cannot load the certificate or key: ")
@@ -41,7 +41,7 @@ define DEFAULT_PORT = 8443
         body.append("\n")
         c.String(200, body.asStr())
     }).GET("/time", fn(c: *Context) {
-        local body: String = sprintf("{\"unix\":{}}", sysClockSeconds())
+        local body: String = sprintf("{{\"unix\":{}}}",sysClockSeconds())
         c.JSON(200, body.asStr())
     })
     return router.RunTLS(port, &cred)

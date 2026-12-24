@@ -4,7 +4,7 @@
 
 ```bash
 cd src
-xlc main.xl -M std=../xl-std/src --import std -DfeatureDefaultAllocator=true '-DxlVersion="1.0.0-rc.1"' -o ../xl
+xlc main.xl -M std=../xl-std/src --import std -DfeatureDefaultAllocator=true '-DxlVersion="1.0.0-dev"' -o ../xl
 ```
 
 Without `-DxlVersion` the binary reports `0.0.0-dev`. Tests: `test/run.sh <xl> <xlc> xl-std/src` (every command, no network; the
@@ -24,18 +24,18 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `core/store.xl` | atomic file writes (temporary file, then rename) |
 | `core/release.xl` | GitHub release assets (or `$XLANG_MIRROR`), `checksums.txt` verification, `.tar.gz`/`.zip` unpacking |
 | `core/version.xl` | `VERSION` from `-DxlVersion` |
-| `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root`, edited line by line so comments and other tables survive |
+| `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root` and `edition`, edited line by line so comments and other tables survive |
 | `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository |
 | `pkg/resolve.xl` | minimal version selection over the dependency graph, the `.xlang/cache` layout |
 | `pkg/command.xl` | `xl pkg add|install|update|remove|list|clean` |
 | `lc/toolchain.xl` | installed compilers and stdlibs under `$XLANG_HOME`, the active pair, `$XLC`/`$XLANG_STD` |
 | `lc/command.xl` | `xl lc install|update|list|use|remove|clean` (the compiler) |
 | `stdlib/command.xl` | `xl std install|update|list|use|remove|clean` (the standard library) |
-| `build/setup.xl` | the build environment of one file: toolchain, package roots, `xlang.local.toml` |
+| `build/setup.xl` | the build environment of one file: toolchain, package roots, language editions, `xlang.local.toml` |
 | `build/command.xl` | `xl check|build|run|env` |
 | `build/test.xl` | `xl test`: selecting `*.test.xl` files, building and running them several at a time, the report |
 | `build/inline.xl` | `xl test`, inline part: each program root (`index.xl`, `main.xl`) built with `xlc --test`, run with `--format=json`, each result printed as its line arrives, a crashed run restarted after the test it died in |
 | `fmt/format.xl` | the formatter's engine: a token-level relayout of one file (indent by brace depth, collapsed whitespace and blank lines, comments kept in place) |
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
-| `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
+| `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
 | `self/command.xl` | `xl self-update` |
