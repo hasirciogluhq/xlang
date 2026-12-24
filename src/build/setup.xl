@@ -5,7 +5,9 @@
 // Each layer replaces what it names, lowest first:
 //   1. the active toolchain (`xl lc` and `xl std`, $XLANG_HOME/toolchain.toml);
 //   2. `xlang.toml`: one `-M <repository>=<dir>` per package: each `xlang.lock` entry maps to its cache directory, each `path`
-//      dependency to its directory (joined with the package's own `[package] root` when its xlang.toml sets one);
+//      dependency to its directory (joined with the package's own `[package] root` when its xlang.toml sets one), plus the
+//      language editions: `--edition <edition>` for the project's `[package] edition` and `--edition <repository>=<edition>` for a
+//      package that names its own;
 //   3. `xlang.local.toml` next to it: one developer's overrides, never committed (xlang-docs/compiler/packages.md
 //      "xlang.local.toml"):
 //          [toolchain]
@@ -23,39 +25,49 @@ from "../core/problem" import Problem, Done, done, fail
 from "../core/host" import join, parent
 from "../core/scan" import Scan
 from "../lc/toolchain" import Toolchain, active, applyEnvironment, usable
-from "../pkg/manifest" import findManifest, load, importRootOf
+from "../pkg/manifest" import findManifest, load
 from "../pkg/lock" import loadLock
 from "../pkg/resolve" import packageDir, relative
 
 export define LOCAL_FILE = "xlang.local.toml"
 
-/// One `-M <name>=<dir>` pair: `import "<name>"` and `import "<name>/sub"` resolve inside `dir`.
+/// One `-M <name>=<dir>` pair: `import "<name>"` and `import "<name>/sub"` resolve inside `dir`, in the language edition `edition`
+/// (empty: the project's).
 export class Root {
     name: String
     dir: String
+    edition: String
 
-    fn init(self, name: *String, dir: *String) {
+    fn init(self, name: *String, dir: *String, edition: *String) {
         self.name = name.clone()
         self.dir = dir.clone()
+        self.edition = edition.clone()
     }
 }
 
 export class Setup {
     project: String         // the directory of xlang.toml; empty outside a project
+    edition: String         // `[package] edition` of the project; empty for the compiler's newest
     tools: Toolchain
     roots: Vec<Root>        // the packages, `std` not included
     flags: Vec<String>      // `[build] flags` of xlang.local.toml
     missing: Vec<String>    // dependencies the cache lacks
 
-    /// Adds `name=dir`, or points an existing `name` at `dir`.
-    fn map(self, name: *String, dir: *String) {
+    /// Adds the package `name` whose source tree is `dir`, or points an existing `name` at it: imports resolve under its
+    /// `[package] root`, in its `[package] edition`.
+    fn map(self, name: *String, dir: *String) -> Done {
+        local file = join(dir, "xlang.toml")
+        local m = load(&file, false)?
+        local importRoot = m.importRoot()
         for r in self.roots {
             if r.name.equals(name) {
-                r.dir = dir.clone()
-                return
+                r.dir = importRoot
+                r.edition = m.edition.clone()
+                return done()
             }
         }
-        self.roots.push(Root(name, dir))
+        self.roots.push(Root(name, &importRoot, &m.edition))
+        return done()
     }
 
     /// E0790 without a usable compiler and stdlib, E0741 when a package is not installed.
@@ -67,7 +79,7 @@ export class Setup {
         return done()
     }
 
-    /// Every xlc argument but the source file: the stdlib, the module roots, the stdlib's features and the local flags. Without
+    /// Every xlc argument but the source file: the stdlib and its features, the edition, the module roots and the local flags. Without
     /// `runtime` the stdlib can be imported by name but is not part of every module: a Windows driver has no use for an allocator
     /// and a console of user mode, and would not load with them.
     fn arguments(self, runtime: bool) -> Vec<String> {
@@ -79,9 +91,17 @@ export class Setup {
             out.push(String("std"))
             out.push(String("-DfeatureDefaultAllocator=true"))
         }
+        if self.edition.length() > 0 {
+            out.push(String("--edition"))
+            out.push(self.edition.clone())
+        }
         for r in self.roots {
             out.push(String("-M"))
             out.push(format("{}={}", &r.name, &r.dir))
+            if r.edition.length() > 0 {
+                out.push(String("--edition"))
+                out.push(format("{}={}", &r.name, &r.edition))
+            }
         }
         for f in self.flags { out.push(f.clone()) }
         return out
@@ -112,13 +132,13 @@ export fn setupOf(file: *String, std: *String) -> Result<Setup, Problem> {
 /// The packages of the manifest `path`: `path` dependencies, then every locked package.
 fn mapPackages(s: *Setup, path: *String) -> Done {
     local m = load(path, true)?
+    s.edition = m.edition.clone()
     local lockFile = join(&s.project, "xlang.lock")
     local lock = loadLock(&lockFile)?
     for d in m.deps {
         if d.onDisk() {
             local at = relative(&s.project, &d.path)
-            local importRoot = importRootOf(&at)?
-            s.map(&d.name, &importRoot)
+            s.map(&d.name, &at)?
         } else if lock.find(&d.name) < 0 {
             s.missing.push(d.name.clone())
         }
@@ -130,8 +150,7 @@ fn mapPackages(s: *Setup, path: *String) -> Done {
             s.missing.push(e.name.clone())
             continue
         }
-        local importRoot = importRootOf(&at)?
-        s.map(&e.name, &importRoot)
+        s.map(&e.name, &at)?
     }
     return done()
 }
@@ -172,9 +191,7 @@ fn applyLocal(s: *Setup) -> Done {
             }
             local none = String()
             if table.equals("modules") {
-                // A checkout in place of a package resolves like the package: under its `[package] root`.
-                local importRoot = importRootOf(&value)?
-                s.map(&key, &importRoot)
+                s.map(&key, &value)?
                 s.missing.retain(|name: *String| !name.equals(&key))
             } else if table.equals("toolchain") && key.equals("xlc") {
                 s.tools.replace(&value, &none)

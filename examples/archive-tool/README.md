@@ -10,5 +10,5 @@ xl build -o archive-tool examples/archive-tool/main.xl
 ./archive-tool unzlib notes.zz notes.out
 ```
 
-The writer produces fixed-Huffman blocks, so its output is valid but larger than zlib's default. The decoders read every
-block type and check the CRC-32 or Adler-32 of the wrapper.
+The writer compresses at level 6. The decoders read every block type, check the CRC-32 or Adler-32 of the wrapper and refuse
+a file that inflates to more than 64 MiB.

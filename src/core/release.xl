@@ -78,7 +78,7 @@ fn downloadFailed(url: *String, why: String) -> Result<String, Problem> {
 
 /// Lowercase hex SHA-256 of `data` (https://csrc.nist.gov/pubs/fips/180-4/upd1/final).
 export fn sha256Hex(data: *String) -> String {
-    local digest: [u8; 32]
+    local digest: [u8; 32] = [0; 32]
     sha256(data.ptr, data.length(), &digest[0])
     local out = String(64, 48)
     hexEncode(&digest[0], 32, out.ptr)

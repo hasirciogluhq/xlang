@@ -74,6 +74,14 @@ jobs:
         env:
           STD: ${{ steps.toolchain.outputs.std }}
         run: xlc main.xl -M "std=$STD" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+      - name: xlc --check of the examples
+        env:
+          STD: ${{ steps.toolchain.outputs.std }}
+        run: |
+          for f in examples/*/main.xl; do
+            echo "$f"
+            xlc "$f" -M "std=$STD" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+          done
 
   test:
     name: test (${{ matrix.os }})

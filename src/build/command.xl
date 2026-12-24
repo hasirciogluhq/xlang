@@ -13,8 +13,8 @@
 // program's exit status becomes xl's.
 //
 // Every build gets the environment of build/setup.xl: `-M std=<stdlib> --import std -DfeatureDefaultAllocator=true`, one
-// `-M <repository>=<dir>` per package, and the flags of `xlang.local.toml`. Builds never use the network; a package missing from
-// the cache is E0741.
+// `-M <repository>=<dir>` per package, the `--edition` of the project and of each package that names one, and the flags of
+// `xlang.local.toml`. Builds never use the network; a package missing from the cache is E0741.
 //
 //   xl env [--json] [--std=<dir>] [file.xl]
 //
@@ -30,7 +30,7 @@ from "setup" import Setup, setupOf
 
 /// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
 /// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
-define VALUE_FLAGS = " -o --output --emit -M --module-root --import -D --define -U --undef --target -O --cpu --mangle --safety --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --dump-layout --crt --sysroot --subsystem "
+define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --explain --dump-layout --crt --sysroot --subsystem "
 
 /// A command line split into its parts.
 export class Request {
@@ -214,6 +214,7 @@ fn env(args: *Vec<String>) -> Result<i32, Problem> {
     }
     println("file      {}", &absolute)
     println("project   {}", &s.project)
+    if s.edition.length() > 0 { println("edition   {}", &s.edition) }
     println("xlc       {}", &s.tools.xlc)
     println("std       {}", &s.tools.std)
     for m in s.roots { println("module    {}={}", &m.name, &m.dir) }
@@ -227,7 +228,7 @@ fn env(args: *Vec<String>) -> Result<i32, Problem> {
 fn envJson(s: *Setup, file: *String, problem: *String) -> String {
     local w = JsonWriter()
     w.beginObject()
-    local fields = [("file", file), ("project", &s.project), ("xlc", &s.tools.xlc), ("xlcTag", &s.tools.xlcTag), ("std", &s.tools.std), ("stdTag", &s.tools.stdTag)]
+    local fields = [("file", file), ("project", &s.project), ("edition", &s.edition), ("xlc", &s.tools.xlc), ("xlcTag", &s.tools.xlcTag), ("std", &s.tools.std), ("stdTag", &s.tools.stdTag)]
     for f in fields {
         local (name, value) = *f
         w.key(name)
@@ -241,6 +242,8 @@ fn envJson(s: *Setup, file: *String, problem: *String) -> String {
         w.valueString(m.name.asStr())
         w.key("dir")
         w.valueString(m.dir.asStr())
+        w.key("edition")
+        w.valueString(m.edition.asStr())
         w.endObject()
     }
     w.endArray()
