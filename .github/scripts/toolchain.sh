@@ -59,7 +59,10 @@ install() {
   fetch hasirciogluhq/xlc "$xlc_tag" "$asset" "$dest/download/xlc"
   # Archives are opened by a relative path from inside <dest>: GNU tar reads `-f D:/a/...` (Git Bash on Windows) as `host:path`
   # of a remote tape and fails with "Cannot connect to D: resolve failed" (https://www.gnu.org/software/tar/manual/html_node/file.html).
-  if [ "$ext" = zip ]; then unzip -q -o "$dest/download/xlc/$asset" -d "$dest/bin"; else (cd "$dest/bin" && tar -xzf "../download/xlc/$asset"); fi
+  # Git Bash on the Windows runner image no longer ships `unzip`; 7-Zip is on that image's PATH.
+  if [ "$ext" != zip ]; then (cd "$dest/bin" && tar -xzf "../download/xlc/$asset")
+  elif command -v unzip >/dev/null 2>&1; then unzip -q -o "$dest/download/xlc/$asset" -d "$dest/bin"
+  else (cd "$dest/bin" && 7z x -y "../download/xlc/$asset" >/dev/null); fi
   chmod +x "$dest/bin/xlc$exe"
 
   local inner="xl-std_${std_tag#v}"
