@@ -3,7 +3,7 @@
 # `xlc` of hasirciogluhq/xlc and the stdlib of hasirciogluhq/xl-std.
 #
 #   toolchain.sh resolve <owner/repo> [tag]      prints the tag to use: the given one, else the newest stable release, else the
-#                                                newest pre-release (the latest -rc.N)
+#                                                newest pre-release (the latest -rc.N), that has an archive for this machine
 #   toolchain.sh install <xlc tag> <std tag> <dir>
 #                                                <dir>/bin/xlc (xlc.exe on Windows) and <dir>/std/index.xl, every archive checked
 #                                                against its release's checksums.txt
@@ -15,12 +15,31 @@ set -euo pipefail
 # A release tag: v1.2.3 with an optional -suffix. `gh api` prints the error body of a 404 on stdout, so anything else is no tag.
 is_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
 
+# Sets `os` and `arch` to the names the release assets use for this machine.
+host() {
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    MINGW* | MSYS* | CYGWIN*) os=windows ;;
+    *) echo "error: unsupported OS $(uname -s)" >&2; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) echo "error: unsupported CPU $(uname -m)" >&2; exit 1 ;;
+  esac
+}
+
 resolve() {
-  local repo=$1 tag=${2:-}
+  local repo=$1 tag=${2:-} os arch
   if [ -z "$tag" ]; then
-    # `releases/latest` never returns a pre-release or a draft and answers 404 while there is no stable release; the list is not ordered by date (rc.9 comes before rc.10), so the newest is the one published last.
-    tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null || true)
-    is_tag "$tag" || tag=$(gh api "repos/$repo/releases?per_page=100" --jq '[.[] | select(.draft | not)] | sort_by(.published_at) | last | .tag_name // empty')
+    host
+    # Only a release with an archive for this machine counts (the stdlib has one for all): not every release ships every OS, and
+    # one still being published has no archives yet. The list is not ordered by date (rc.9 comes before rc.10), so the newest is
+    # the one published last.
+    tag=$(gh api "repos/$repo/releases?per_page=100" --jq '[.[] | select(.draft | not)
+      | select(any(.assets[].name; startswith("xl-std_") or contains("_'"${os}_${arch}"'.")))] | sort_by(.published_at)
+      | (map(select(.prerelease | not)) | last) // last | .tag_name // empty')
   fi
   is_tag "$tag" || { echo "error: no usable release of $repo (got '$tag')" >&2; exit 1; }
   echo "$tag"
@@ -42,17 +61,8 @@ fetch() {
 
 install() {
   local xlc_tag=$1 std_tag=$2 dest=$3 os arch ext=tar.gz exe=
-  case "$(uname -s)" in
-    Darwin) os=darwin ;;
-    Linux) os=linux ;;
-    MINGW* | MSYS* | CYGWIN*) os=windows; ext=zip; exe=.exe ;;
-    *) echo "error: unsupported OS $(uname -s)" >&2; exit 1 ;;
-  esac
-  case "$(uname -m)" in
-    x86_64 | amd64) arch=amd64 ;;
-    arm64 | aarch64) arch=arm64 ;;
-    *) echo "error: unsupported CPU $(uname -m)" >&2; exit 1 ;;
-  esac
+  host
+  if [ "$os" = windows ]; then ext=zip; exe=.exe; fi
   rm -rf "$dest" && mkdir -p "$dest/bin"
 
   local asset="xlc_${xlc_tag#v}_${os}_${arch}.${ext}"
