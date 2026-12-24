@@ -77,8 +77,8 @@ fn store(dst: *u8, cap: usize, s: *u8, n: usize) -> usize {
 fn readPost(c: *Context, title: *u8, body: *u8) -> bool {
     local text: String = String()
     text.append(c.Body())
-    local t: [u8; 128]
-    local b: [u8; 512]
+    local t: [u8; 128] = [0; 128]
+    local b: [u8; 512] = [0; 512]
     if !jsonString(text.cstr(), "title", &t[0], 128) { return false }
     if !jsonString(text.cstr(), "body", &b[0], 512) { return false }
     local tl: usize = strlen(&t[0])
@@ -92,7 +92,7 @@ fn readPost(c: *Context, title: *u8, body: *u8) -> bool {
 
 /// The JSON object of a stored post.
 fn postJson(slot: i32) -> String {
-    return sprintf("{\"id\":{},\"title\":\"{}\",\"body\":\"{}\"}", posts[slot].id, fromParts(&posts[slot].title[0], posts[slot].titleLen), fromParts(&posts[slot].text[0], posts[slot].textLen))
+    return sprintf("{{\"id\":{},\"title\":\"{}\",\"body\":\"{}\"}}",posts[slot].id, fromParts(&posts[slot].title[0], posts[slot].titleLen), fromParts(&posts[slot].text[0], posts[slot].textLen))
 }
 
 fn listPosts(c: *Context) {
@@ -127,8 +127,8 @@ fn showPost(c: *Context) {
 }
 
 fn createPost(c: *Context) {
-    local t: [u8; 120]
-    local b: [u8; 480]
+    local t: [u8; 120] = [0; 120]
+    local b: [u8; 480] = [0; 480]
     if !readPost(c, &t[0], &b[0]) {
         c.String(400, "a title and a body of plain text are required")
         return
@@ -143,7 +143,7 @@ fn createPost(c: *Context) {
     nextId = nextId + 1
     posts[slot].titleLen = store(&posts[slot].title[0], TITLE_MAX, &t[0], strlen(&t[0]))
     posts[slot].textLen = store(&posts[slot].text[0], BODY_MAX, &b[0], strlen(&b[0]))
-    local body: String = sprintf("{\"id\":{}}", posts[slot].id)
+    local body: String = sprintf("{{\"id\":{}}}",posts[slot].id)
     c.JSON(201, body.asStr())
 }
 
@@ -158,8 +158,8 @@ fn updatePost(c: *Context) {
         c.String(404, "not found")
         return
     }
-    local t: [u8; 120]
-    local b: [u8; 480]
+    local t: [u8; 120] = [0; 120]
+    local b: [u8; 480] = [0; 480]
     if !readPost(c, &t[0], &b[0]) {
         c.String(400, "a title and a body of plain text are required")
         return
@@ -224,7 +224,7 @@ fn listening() {
     secret = argv[1]
     secretLen = strlen(argv[1])
     if argc == 4 && eq(fromC(argv[2]), "token") {
-        local payload: String = sprintf("{\"sub\":\"{}\",\"iat\":{}}", fromC(argv[3]), sysClockSeconds())
+        local payload: String = sprintf("{{\"sub\":\"{}\",\"iat\":{}}}",fromC(argv[3]), sysClockSeconds())
         local token: String = jwtSignHs256("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", payload.asStr(), secret, secretLen)
         print(token.asStr())
         print("\n")
@@ -233,7 +233,7 @@ fn listening() {
     local port: u16 = DEFAULT_PORT
     if argc >= 3 {
         local v: u64 = 0
-        if !toU64(fromC(argv[2]), &v) || v == 0 || v > 65535 {
+        if !toU64(&String(fromC(argv[2])), &v) || v == 0 || v > 65535 {
             print("the port must be 1 to 65535\n")
             return 2
         }
