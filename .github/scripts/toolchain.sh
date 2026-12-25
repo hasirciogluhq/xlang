@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The xlang toolchain for CI from GitHub releases, never from the submodules (those are for local development only): the compiler
+# The xlang toolchain for CI from GitHub releases: the compiler
 # `xlc` of hasirciogluhq/xlc and the stdlib of hasirciogluhq/xl-std.
 #
 #   toolchain.sh resolve <owner/repo> [tag]      prints the tag to use: the given one, else the newest stable release, else the

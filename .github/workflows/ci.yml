@@ -4,7 +4,7 @@ name: ci
 # repositories and a release mirror, without the network. The build itself is driven by the newest released `xl` (`xl build`, which
 # runs the released `xlc`): every xl is compiled by means of the previous one.
 #
-# The toolchain comes from GitHub releases, never from the submodules (those are for local development only): the `xl` tool (by its
+# The toolchain comes from GitHub releases: the `xl` tool (by its
 # release's install script, binary only), the compiler `xlc` and the stdlib, each the newest stable release, or the newest pre-release
 # while there is none (.github/actions/toolchain, cached by the triple of tags); `xl_version`, `xlc_version` and `std_version` pin one.
 # Also called by the release workflow before a release is published.

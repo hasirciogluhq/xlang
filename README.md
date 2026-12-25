@@ -2,7 +2,7 @@
 
 A low-level systems programming language with a self-hosted native compiler, no libc and no C runtime. The compiler, `xlc`, is written in xlang and builds itself; every backend stage is its own xlang code: the code generators of each CPU, the object writers and the linker. No external compiler, assembler or linker runs. The compiler knows the language, the CPU primitives and a closed list of builtins; memory, I/O, threads, sockets, HTTP and TLS are ordinary xlang code in the standard library.
 
-[Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](xlang-docs/src/content/docs/known-limitations.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
+[Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](https://hasirciogluhq.github.io/xlang-docs/known-limitations/) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 ```xlang
 from "std" import println
@@ -29,14 +29,12 @@ from "std" import println
 | Repository | Content |
 | --- | --- |
 | [xlang](https://github.com/hasirciogluhq/xlang) | the `xl` tool, written in xlang (this repository) |
-| [xlc](https://github.com/hasirciogluhq/xlc) | the compiler (submodule `xlc/`) |
-| [xl-std](https://github.com/hasirciogluhq/xl-std) | the standard library and its tests (submodule `xl-std/`) |
-| [xlang-docs](https://github.com/hasirciogluhq/xlang-docs) | documentation site (submodule `xlang-docs/`) |
-| [xl-vscode](https://github.com/hasirciogluhq/xl-vscode) | VS Code extension (submodule `xl-vscode/`) |
-| [xl-zed](https://github.com/hasirciogluhq/xl-zed) | Zed extension (submodule `xl-zed/`) |
-| [xl-lsp](https://github.com/hasirciogluhq/xl-lsp) | language server, written in xlang (submodule `xl-lsp/`) |
-
-Clone with `git clone --recurse-submodules https://github.com/hasirciogluhq/xlang.git`.
+| [xlc](https://github.com/hasirciogluhq/xlc) | the compiler |
+| [xl-std](https://github.com/hasirciogluhq/xl-std) | the standard library and its tests |
+| [xlang-docs](https://github.com/hasirciogluhq/xlang-docs) | documentation site |
+| [xl-vscode](https://github.com/hasirciogluhq/xl-vscode) | VS Code extension |
+| [xl-zed](https://github.com/hasirciogluhq/xl-zed) | Zed extension |
+| [xl-lsp](https://github.com/hasirciogluhq/xl-lsp) | language server, written in xlang |
 
 ## Install
 
@@ -66,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/un
 irm https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.ps1 | iex   # Windows
 ```
 
-The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](xlang-docs/src/content/docs/compiler/install.md).
+The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](https://hasirciogluhq.github.io/xlang-docs/compiler/install/).
 
 ## Usage
 
@@ -86,21 +84,20 @@ xl std update                         # the newest stdlib
 xl self-update                        # the newest xl
 ```
 
-The commands are documented in [the xl tool](xlang-docs/src/content/docs/compiler/cli.md); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
+The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/compiler/cli/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 
 ## Build from source
 
-`xl` is written in xlang (`src/`, layout in [src/README.md](src/README.md)); the compiler is [`xlc`](https://github.com/hasirciogluhq/xlc), built in its own repository. With a compiler on `PATH`:
+`xl` is written in xlang (`src/`, layout in [src/README.md](src/README.md)); the compiler is [`xlc`](https://github.com/hasirciogluhq/xlc), built in its own repository. With an installed `xl` and its toolchain (`xl env src/main.xl` prints the paths of the compiler and the stdlib):
 
 ```bash
-cd src
-xlc main.xl -M std=../xl-std/src --import std -DfeatureDefaultAllocator=true '-DxlVersion="1.0.0-dev"' -O2 -o ../xl
-cd .. && test/run.sh ./xl "$(command -v xlc)" xl-std/src
+xl build src/main.xl '-DxlVersion="1.0.0-dev"' -O2 -o xl
+test/run.sh ./xl <xlc> <std>
 ```
 
 ## Status
 
-`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `main` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md), and what comes next in the [roadmap](ROADMAP.md).
+`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `main` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](https://hasirciogluhq.github.io/xlang-docs/known-limitations/), and what comes next in the [roadmap](ROADMAP.md).
 
 ## Releases
 

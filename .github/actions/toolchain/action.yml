@@ -1,6 +1,6 @@
 name: xlang toolchain
 description: >
-  Puts the xlang toolchain on PATH, all from GitHub releases, never from the submodules (those are for local development only):
+  Puts the xlang toolchain on PATH, all from GitHub releases:
   the `xl` tool (installed by the release's own install script, binary only -- the script no longer installs a toolchain; the
   compiler and the stdlib come from their own releases below), the compiler `xlc` of hasirciogluhq/xlc and the stdlib of
   hasirciogluhq/xl-std. Each is resolved on every run:

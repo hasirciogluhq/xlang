@@ -1,16 +1,16 @@
 # src: the `xl` tool
 
-`xl` is written in xlang and built by the compiler `xlc` with the stdlib of the `xl-std/` submodule:
+`xl` is written in xlang and built by an installed `xl`, with its compiler `xlc` and stdlib:
 
 ```bash
-cd src
-xlc main.xl -M std=../xl-std/src --import std -DfeatureDefaultAllocator=true '-DxlVersion="1.0.0-dev"' -o ../xl
+xl build src/main.xl '-DxlVersion="1.0.0-dev"' -o xl
 ```
 
-Without `-DxlVersion` the binary reports `0.0.0-dev`. Tests: `test/run.sh <xl> <xlc> xl-std/src` (every command, no network; the
-third argument is the stdlib import root, the directory holding `index.xl`); CI and
-releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented in `xlang-docs/compiler/cli.md`, `packages.md` and
-`install.md`.
+Without `-DxlVersion` the binary reports `0.0.0-dev`. Tests: `test/run.sh <xl> <xlc> <std>` (every command, no network; the
+third argument is the stdlib import root, the directory holding `index.xl`; `xl env` prints both paths); CI and
+releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented in the repository
+[xlang-docs](https://github.com/hasirciogluhq/xlang-docs), which comments here name as `xlang-docs/`: `compiler/cli.md`,
+`packages.md` and `install.md`.
 
 | Path | Content |
 | --- | --- |

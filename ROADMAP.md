@@ -1,6 +1,6 @@
 # Roadmap
 
-What comes next for xlang, in order. Written on 2026-12-25, when the newest releases were `xl` 1.0.0-rc.12, `xlc` 1.0.0-rc.19 and `xl-std` 1.9.0. Gaps in what already exists are listed in the [known limitations](xlang-docs/src/content/docs/known-limitations.md); an item leaves this file when it is released.
+What comes next for xlang, in order. Written on 2026-12-25, when the newest releases were `xl` 1.0.0-rc.12, `xlc` 1.0.0-rc.19 and `xl-std` 1.9.0. Gaps in what already exists are listed in the [known limitations](https://hasirciogluhq.github.io/xlang-docs/known-limitations/); an item leaves this file when it is released.
 
 **State** is one of: *ready* (can start now), *waiting* (needs the named release or work first), *partly done*, *planned* (not designed in detail yet).
 

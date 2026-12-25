@@ -19,7 +19,7 @@ Open an issue or pull request in the repository the change belongs to. Library a
 1. Open an issue first for large changes or new language features.
 2. Fork, branch from `main`, keep the change focused.
 3. Build and run the tests of what you changed (see the [README](README.md#build)); run the full suites once before opening the PR.
-4. Update the affected documentation in `xlang-docs/` in the same change.
+4. Update the affected documentation in [xlang-docs](https://github.com/hasirciogluhq/xlang-docs) with the change.
 5. Open a pull request against `main` and fill in the template. A maintainer review is required.
 
 Behavior changes on `main` remove the old form completely; there are no compatibility layers.
