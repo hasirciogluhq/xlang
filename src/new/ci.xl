@@ -1,0 +1,119 @@
+// `--ci` of `xl new` and `xl init`: the files that test and release a project on GitHub Actions (xlang-docs/compiler/ci.md).
+//
+//   .github/workflows/ci.yml          `xl test` on every push and pull request
+//   .github/workflows/release.yml     release-please, and for a program the archives of every target
+//   release-please-config.json        how versions and the changelog are made
+//   .release-please-manifest.json     the version released last
+//
+// The two workflows only call the reusable ones of this repository (.github/workflows/xl-ci.yml, xl-release.yml) at the tag `ci-v0`,
+// so a project gets their fixes without a change of its own. A library is released by its tag alone, because `xl pkg install` takes
+// it from there; a program's release stays a draft until its archives are uploaded.
+from "std" import String, Vec, Result, format, println, files
+from "../core/problem" import Problem, Done, done, fail
+from "../core/host" import join, joinS, parent
+from "../core/store" import writeAtomic
+from "../pkg/manifest" import importRootOf
+
+define CI_YML = "name: ci\n\n# `xl test` on Linux and Windows (https://hasirciogluhq.github.io/xlang-docs/compiler/ci/).\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-ci.yml@ci-v0\n"
+
+define RELEASE_HEAD = "name: release\n\n# release-please keeps a release pull request open; merging it makes the release\n# (https://hasirciogluhq.github.io/xlang-docs/compiler/ci/). The repository setting \"Allow GitHub Actions to create and approve\n# pull requests\" (Settings, Actions, General) must be on.\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
+define RELEASE_INPUT = "    inputs:\n      tag:\n        description: \"An existing release tag to build and upload again\"\n        type: string\n        default: \"\"\n"
+define RELEASE_JOB = "\npermissions:\n  contents: write\n  pull-requests: write\n  issues: write\n\njobs:\n  release:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-release.yml@ci-v0\n"
+
+define CONFIG_HEAD = "{\n  \"$schema\": \"https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json\",\n  \"release-type\": \"simple\",\n  \"include-component-in-tag\": false,\n  \"include-v-in-tag\": true,\n  \"bump-minor-pre-major\": true,\n"
+/// A program's release is a draft until its archives are there; the tag is made at once, for the build to check out.
+define CONFIG_DRAFT = "  \"draft\": true,\n  \"force-tag-creation\": true,\n"
+define CONFIG_TAIL = "  \"packages\": {\n    \".\": {}\n  }\n}\n"
+
+/// With 0.0.0 the first `feat:` commit makes 0.1.0.
+define MANIFEST_JSON = "{\n  \".\": \"0.0.0\"\n}\n"
+
+/// One file to write: its path below the project and its text.
+class CiFile {
+    path: String
+    text: String
+
+    fn init(self, path: str, text: String) {
+        self.path = String(path)
+        self.text = text
+    }
+}
+
+/// The files for a project whose program root is `entry` (relative to the project, with `/`); empty for a library.
+fn ciFiles(entry: *String) -> Vec<CiFile> {
+    local program = entry.length() > 0
+    local release = String(RELEASE_HEAD)
+    if program { release.append(RELEASE_INPUT) }
+    release.append(RELEASE_JOB)
+    if program {
+        release.append("    with:\n      entry: ")
+        release.append(entry)
+        release.append("\n      tag: ${{ inputs.tag }}\n")
+    }
+    local config = String(CONFIG_HEAD)
+    if program { config.append(CONFIG_DRAFT) }
+    config.append(CONFIG_TAIL)
+
+    local out = Vec<CiFile>()
+    out.push(CiFile(".github/workflows/ci.yml", String(CI_YML)))
+    out.push(CiFile(".github/workflows/release.yml", release))
+    out.push(CiFile("release-please-config.json", config))
+    out.push(CiFile(".release-please-manifest.json", String(MANIFEST_JSON)))
+    return out
+}
+
+/// Fails when one of the files is already in `dir`: nothing is ever overwritten.
+export fn ciFree(dir: *String) -> Done {
+    local none = String()
+    for f in ciFiles(&none) {
+        local path = joinS(dir, &f.path)
+        if files.exists(&path) {
+            return fail<bool>("E0740", format("{} already exists", &path), String("remove it to have `--ci` write it"))
+        }
+    }
+    return done()
+}
+
+/// Writes the files into the project at `dir`; `entry` as in `ciFiles`.
+export fn writeCi(dir: *String, entry: *String) -> Done {
+    for f in ciFiles(entry) {
+        local path = joinS(dir, &f.path)
+        local up = parent(&path)
+        if !files.makeDirAll(&up) {
+            return fail<bool>("E0740", format("{} could not be created", &up), String("check the permissions of the directory"))
+        }
+        writeAtomic(&path, &f.text)?
+    }
+    return done()
+}
+
+/// What is left to do on GitHub.
+export fn ciNotes() {
+    println("CI: on GitHub, turn on Settings > Actions > General > \"Allow GitHub Actions to create and approve pull requests\";")
+    println("    push to main with a `feat:` or `fix:` commit, and merge the release pull request that opens")
+}
+
+/// The program root of the project at `dir`, relative to it: the main.xl `xl build` takes. Empty for a library.
+fn entryOf(dir: *String) -> Result<String, Problem> {
+    local main = join(dir, "main.xl")
+    if files.exists(&main) { return Result.Ok(String("main.xl")) }
+    local root = importRootOf(dir)?
+    main = join(&root, "main.xl")
+    if !files.exists(&main) { return Result.Ok(String()) }
+    local at = dir.length() + 1
+    return Result.Ok(main.slice(at, main.length() - at))
+}
+
+/// `xl init --ci` in a project that is already there: only the CI files.
+export fn addCi(dir: *String) -> Done {
+    ciFree(dir)?
+    local entry = entryOf(dir)?
+    writeCi(dir, &entry)?
+    if entry.length() > 0 {
+        println("added CI and releases of the program {} to {}", &entry, dir)
+    } else {
+        println("added CI and releases of a library to {}", dir)
+    }
+    ciNotes()
+    return done()
+}
