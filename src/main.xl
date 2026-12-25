@@ -52,7 +52,7 @@ fn usage() {
     println("  fmt [flags] [paths...]            format the .xl files under the paths in place")
     println("  new <name> [main|lib]             a new project in <name>/ (lib: a library package)")
     println("  init [main|lib]                   a new project in the current directory")
-    println("  pkg <command>                     packages: add, install, update, remove, list, clean")
+    println("  pkg <command>                     packages: add, install, update, remove, list, tree, outdated, clean")
     println("  lc <command>                      the compiler: install, update, list, use, remove, clean")
     println("  std <command>                     the standard library: install, update, list, use, remove, clean")
     println("  sysroot <command>                 Microsoft's libraries for Windows builds: install, list, remove")

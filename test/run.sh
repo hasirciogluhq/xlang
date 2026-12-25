@@ -280,8 +280,28 @@ expect "pkg list" 0 "example.com/t/a"
 in_app env
 expect "env maps packages" 0 "example.com/t/b"
 
+in_app pkg tree
+expect "pkg tree" 0 "└── example.com/t/b v0.1.0
+    └── example.com/t/a v1.0.0"
+in_app pkg outdated
+expect "pkg outdated with nothing newer" 0 "up to date"
+
 # the project's own requirement of a v1.1.0 wins over b's v1.0.0: the project chooses.
-printf '"example.com/t/a" = { version = "v1.1.0", source = "%s" }\n' "$(native "$repos/a")" >>"$app/xlang.toml"
+printf '"example.com/t/a" = { version = "v1.0.0", source = "%s" }\n' "$(native "$repos/a")" >>"$app/xlang.toml"
+in_app pkg tree
+expect "pkg tree shows a package twice" 0 "├── example.com/t/b v0.1.0"
+in_app pkg install
+in_app pkg outdated
+expect "pkg outdated" 0 "example.com/t/a  v1.0.0   v1.1.0"
+in_app pkg update example.com/t/a
+expect "pkg update of one package" 0 "v1.0.0 -> v1.1.0"
+grep -q '"example.com/t/a" = { version = "v1.1.0", source = ' "$app/xlang.toml" && out="kept" || out="lost"
+expect "pkg update keeps the source" 0 "kept"
+in_app pkg tree
+expect "pkg tree says what a package asked for" 0 "example.com/t/a v1.1.0 (asks for v1.0.0)"
+rm -rf "$app/xlang.lock"
+in_app pkg tree
+expect "pkg tree without a lock is E0741" 1 "[not installed]"
 in_app pkg install
 expect "pkg install after a raise" 0 ""
 in_app run

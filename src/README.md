@@ -28,7 +28,8 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root` and `edition`, edited line by line so comments and other tables survive |
 | `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository |
 | `pkg/resolve.xl` | minimal version selection over the dependency graph, the `.xlang/cache` layout |
-| `pkg/command.xl` | `xl pkg add|install|update|remove|list|clean` |
+| `pkg/command.xl` | `xl pkg add|install|update|remove|list|tree|outdated|clean` |
+| `pkg/report.xl` | the reports of `xl pkg tree` and `xl pkg outdated` |
 | `lc/toolchain.xl` | installed compilers and stdlibs under `$XLANG_HOME`, the active pair, `$XLC`/`$XLANG_STD` |
 | `lc/command.xl` | `xl lc install|update|list|use|remove|clean` (the compiler) |
 | `stdlib/command.xl` | `xl std install|update|list|use|remove|clean` (the standard library) |

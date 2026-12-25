@@ -1,0 +1,150 @@
+// `xl pkg tree` and `xl pkg outdated`: reports about the project's packages (xlang-docs/compiler/packages.md "Commands"). `tree`
+// reads the lock and the cache only; `outdated` asks the repositories (`git ls-remote`). Neither changes a file.
+from "std" import String, Vec, Option, Result, println, format, files, semverCompare
+from "../core/problem" import Problem, Done, done, fail
+from "../core/tag" import Tag, pick
+from "../core/git" import remoteTags, names, remoteBranch
+from "../core/host" import join
+from "manifest" import Manifest, Dep, load
+from "lock" import Lock, Locked
+from "resolve" import packageDir, relative
+
+// ---- tree ----
+
+class Tree {
+    root: String             // the project's directory
+    lock: *Lock
+    opened: Vec<String>      // packages whose dependencies are printed; a second place prints `(*)` instead
+    missing: usize           // packages that are not in the cache
+
+    /// Prints the dependencies of `m`, the manifest of the project or of a package, below each other. `margin` is the text in front
+    /// of their lines.
+    fn dependencies(self, m: *Manifest, margin: *String) -> Done {
+        local base = m.root()
+        for d, i in m.deps {
+            local last = i + 1 == m.deps.length()
+            local label = String()
+            local dir = String()
+            if d.onDisk() {
+                dir = relative(&base, &d.path)
+                label = format("{} path {}", &d.name, &d.path)
+            } else {
+                local at = self.lock.find(&d.name)
+                if at < 0 {
+                    self.missing++
+                    label = format("{} {} [not installed]", &d.name, &d.want())
+                } else {
+                    local e = self.lock.entries.get(at as usize)
+                    dir = packageDir(&self.root, &e.name, &e.leaf())
+                    label = format("{} {}", &e.name, &e.want())
+                    // The project's own choice wins over what a package asks for.
+                    if !d.latest() && !d.want().equals(&e.want()) { label.append(format(" (asks for {})", &d.want())) }
+                    if !files.isDir(&dir) {
+                        self.missing++
+                        label.append(" [missing]")
+                    }
+                }
+            }
+            local file = join(&dir, "xlang.toml")
+            local sub = dir.length() > 0 && files.exists(&file) ? load(&file, false)? : Manifest(&file)
+            local again = false
+            for o in self.opened { if o.equals(&d.name) { again = true } }
+            if again && !sub.deps.isEmpty() { label.append(" (*)") }
+            println("{}{}{}", margin, last ? "└── " : "├── ", &label)
+            if again || sub.deps.isEmpty() { continue }
+            self.opened.push(d.name.clone())
+            local deeper = margin.clone()
+            deeper.append(last ? "    " : "│   ")
+            self.dependencies(&sub, &deeper)?
+        }
+        return done()
+    }
+}
+
+export fn tree(m: *Manifest, lock: *Lock) -> Done {
+    local t = Tree()
+    t.root = m.root()
+    t.lock = lock
+    t.missing = 0
+    println("{}", &t.root)
+    t.dependencies(m, &String())?
+    if t.missing > 0 { return fail<bool>("E0741", format("{} packages are not in the cache", t.missing), String("run `xl pkg install`")) }
+    return done()
+}
+
+// ---- outdated ----
+
+/// One line of the report.
+class Row {
+    name: String
+    current: String
+    newest: String
+}
+
+fn short(commit: *String) -> String { return commit.slice(0, commit.length() < 12 ? commit.length() : 12) }
+
+/// The newer reference of the dependency `d`, locked as `e` (nil when it is not), or an empty String: the newest stable release for a
+/// `version`, the head for a `branch`. A `tag` and a `rev` are pinned by what is written.
+fn newer(d: *Dep, e: *Locked, base: *String) -> Result<String, Problem> {
+    local none = String()
+    local written = d.url()
+    local url = relative(base, &written)
+    if d.kind.equals("branch") {
+        local head = remoteBranch(&url, &d.ref)?
+        return Result.Ok(e != nil && head.equals(&e.commit) ? none : short(&head))
+    }
+    if !d.kind.equals("version") { return Result.Ok(none) }
+    local remote = remoteTags(&url)?
+    local tags = names(&remote)
+    switch pick(&tags, &none, false) {
+        case Result.Ok(newest) {
+            local ref = e != nil ? e.ref.clone() : d.ref.clone()
+            // `latest` without a lock has no version of its own: anything is newer.
+            if d.latest() && e == nil { return Result.Ok(newest.clone()) }
+            local (have, offered) = (Tag(&ref), Tag(&newest))
+            return Result.Ok(semverCompare(offered.version, have.version) > 0 ? newest.clone() : none)
+        }
+        case Result.Err(p) { }           // no stable release: a pre-release named in the manifest stays
+    }
+    return Result.Ok(none)
+}
+
+export fn outdated(m: *Manifest, lock: *Lock) -> Done {
+    local root = m.root()
+    local rows: Vec<Row> = Vec<Row>()
+    local head = Row()
+    head.name = String("package")
+    head.current = String("current")
+    head.newest = String("newest")
+    rows.push(head)
+    for d in m.deps {
+        if d.onDisk() { continue }
+        local at = lock.find(&d.name)
+        local e: *Locked = at >= 0 ? lock.entries.get(at as usize) : nil
+        local found = newer(d, e, &root)?
+        if found.length() == 0 { continue }
+        local r = Row()
+        r.name = d.name.clone()
+        r.current = e == nil ? String("-") : (d.kind.equals("branch") ? short(&e.commit) : e.ref.clone())
+        r.newest = found
+        rows.push(r)
+    }
+    if rows.length() == 1 {
+        println("every dependency is up to date")
+        return done()
+    }
+    local wide: usize = 0
+    local wideCurrent: usize = 0
+    for r in rows {
+        if r.name.length() > wide { wide = r.name.length() }
+        if r.current.length() > wideCurrent { wideCurrent = r.current.length() }
+    }
+    for r in rows {
+        local gap = String(" ").repeat(wide - r.name.length())
+        local gapCurrent = String(" ").repeat(wideCurrent - r.current.length())
+        println("{}{}  {}{}  {}", &r.name, &gap, &r.current, &gapCurrent, &r.newest)
+    }
+    println("")
+    println("`xl pkg update` moves them, `xl pkg update <repo>` one of them")
+    return done()
+}
