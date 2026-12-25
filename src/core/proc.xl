@@ -2,7 +2,7 @@
 // (`GIT_TERMINAL_PROMPT=0`, https://git-scm.com/docs/git#Documentation/git.txt-codeGITTERMINALPROMPTcode), and a failure becomes a
 // Problem with the program's own error text.
 from "std" import String, Vec, Option, Result, format, trim
-from "std/os/process" import Command, ProcessError, ProcessErrorKind
+from "std/os/process" import Command, ProcessError, ProcessErrorKind, Stdio
 from "problem" import Problem, fail
 
 /// A command line: the program and its arguments.
@@ -86,4 +86,22 @@ export fn call(l: *Line, code: str) -> Result<i32, Problem> {
         case Option.None { }
     }
     return Result.Ok(c.status.code)
+}
+
+/// As `call`, with each line of stderr given to `take` as it arrives instead of printed.
+export fn callLines<F>(l: *Line, code: str, take: F) -> Result<i32, Problem> {
+    local c = l.command()
+    c.stderr(Stdio.Piped)
+    switch c.start() {
+        case Option.Some(e) { return Result.Err(notStarted(l, e, code)) }
+        case Option.None { }
+    }
+    local open = true
+    while open {
+        switch c.errPipe.readLine() {
+            case Option.Some(line) { take(&line) }
+            case Option.None { open = false }
+        }
+    }
+    return Result.Ok(c.wait().code)
 }

@@ -147,7 +147,7 @@ fn installOne(d: *Dep, force: bool) -> Done {
     r.flags.push(String("-o"))
     r.flags.push(fresh.clone())
     local line = compileLine(&r, &r.file)?
-    if compile(&line)? != 0 {
+    if compile(&line, false)? != 0 {
         return fail<bool>("E0793", format("{} {} does not build with the active toolchain", &d.name, &d.ref), String("see `xl lc list` and `xl std list`, or choose another tag with `<repo>@<tag>`"))
     }
 

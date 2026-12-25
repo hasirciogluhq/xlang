@@ -149,6 +149,33 @@ expect "env --json" 0 "\"std\":\"$XLANG_STD\""
 run "$xl" env --bogus
 expect "env rejects unknown flags" 1 "E0740"
 
+# What a build shows (src/build/progress.xl), read from `xlc --progress=json`; without a terminal only the lines that stay.
+run "$xl" build "$hello" -o "$(native "$work/hello/hello$EXE")"
+expect "build names what it compiles" 0 "Compiling std"
+expect "build ends with its time" 0 "Finished in "
+[[ "$out" == *'"event"'* || "$out" == *$'\x1b'* ]] && out="raw" || out="drawn"
+expect "build shows no events and no escapes" 0 "drawn"
+run "$xl" build "$hello" --progress=none -o "$(native "$work/hello/hello$EXE")"
+expect "build --progress=none is silent" 0 ""
+out="[$out]"
+expect "build --progress=none prints nothing" 0 "[]"
+run "$xl" check "$hello" --progress json
+expect "--progress of the command line is xlc's own" 0 '"event":"finish"'
+run "$xl" run "$hello"
+[[ "$out" == *Compiling* || "$out" == *Finished* ]] && out="noisy" || out="clean"
+expect "run shows no build lines" 0 "clean"
+mkdir -p "$work/broken"
+printf '@entry fn main() -> i32 { return missing }\n' >"$work/broken/main.xl"
+run "$xl" build "$(native "$work/broken/main.xl")"
+expect "a failed build prints the diagnostic" 1 "error[E"
+expect "a failed build counts its errors" 1 "1 error(s), 0 warning(s)"
+[[ "$out" == *Finished* ]] && out="finished" || out="failed"
+expect "a failed build does not finish" 1 "failed"
+# xl itself as the compiler has no --progress, like an older xlc: it is started without the flag.
+run env XL_VERBOSE=1 XLC="$(native "$xl")" "$xl" build "$hello"
+[[ "$out" == *--progress* ]] && out="passed" || out="left out"
+expect "a compiler without --progress is not given it" 2 "left out"
+
 # A prebuilt object (built without the stdlib, so it carries no second copy of it) is linked after the program root.
 mkdir -p "$work/linked"
 printf 'export(c) fn prebuiltAnswer() -> i32 { return 42 }\n' >"$work/linked/lib.xl"

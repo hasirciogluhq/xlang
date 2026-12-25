@@ -17,7 +17,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `watch`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `install`, `uninstall`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
 | `core/problem.xl` | `Problem` (code, message, fix) and the `Done`/`fail`/`finish` helpers every command returns through |
 | `core/host.xl` | OS and CPU names, `$XLANG_HOME`, environment variables, path joining |
-| `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio) and `capture` (collect stdout) |
+| `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio), `capture` (collect stdout) and `callLines` (stderr line by line) |
 | `core/git.xl` | `git ls-remote` (tags, branch heads), `git clone` of a tag and a shallow fetch of one commit |
 | `core/tag.xl` | release tags and version specs (`latest`, `v3`, `v3.4`, `v3.4.1`) and choosing among a repository's tags |
 | `core/scan.xl` | the TOML subset xl reads: keys, strings, inline tables, one-line string arrays |
@@ -38,6 +38,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `sysroot/command.xl` | `xl sysroot install|list|remove` |
 | `build/setup.xl` | the build environment of one file: toolchain, package roots, language editions, `xlang.local.toml` |
 | `build/command.xl` | `xl check|build|run|env` |
+| `build/progress.xl` | what a build shows: the events of `xlc --progress=json` read and drawn |
 | `build/test.xl` | `xl test`: selecting `*.test.xl` files, building and running them several at a time, the report |
 | `build/inline.xl` | `xl test`, inline part: each program root (`index.xl`, `main.xl`) built with `xlc --test`, run with `--format=json`, each result printed as its line arrives, a crashed run restarted after the test it died in |
 | `fmt/format.xl` | the formatter's engine: the indent of each line (blocks, lines that go on with a statement, `#if` branches), the columns of comments, blank lines |

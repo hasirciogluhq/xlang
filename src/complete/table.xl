@@ -90,7 +90,8 @@ const COMMANDS: [Command; 47] = [
     Command { path: "help", help: "list the commands", kind: Kind.Nothing },
 ]
 
-const FLAGS: [Flag; 29] = [
+const FLAGS: [Flag; 30] = [
+    Flag { of: ",run,build,check,", name: "--progress=", help: "none, text, json: the output of xlc itself" },
     Flag { of: BUILDS, name: "-O2", help: "optimize" },
     Flag { of: BUILDS, name: "-O3", help: "optimize more" },
     Flag { of: BUILDS, name: "-g", help: "debug information" },

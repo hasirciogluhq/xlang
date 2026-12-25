@@ -96,7 +96,7 @@ class Watch {
         local name = exe("program")
         local program = joinS(&self.dir, &name)
         build.add("-o").addS(&program)
-        local built = compile(&build)?
+        local built = compile(&build, false)?
         if built != 0 { return Result.Ok(built) }
         local l = Line(&program)
         for a in self.request.args { l.addS(a) }

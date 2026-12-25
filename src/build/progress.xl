@@ -1,0 +1,170 @@
+// What a build shows while xlc works. xl starts xlc with `--progress=json` and reads its events, one JSON object a line of stderr
+// (xlc docs/progress.md), and prints for them, on stderr:
+//
+//   Compiling xl-web v0.3.0       each package, then the program
+//     hir 210/406                 the running stage; one line, written over in place, on a terminal only
+//   Finished in 0.91s
+//
+// `xl run` and `xl watch run` show the running stage only, so that the output of the program follows nothing. Diagnostics and errors
+// are printed as xlc rendered them, and a line that is no event as it is. With `--progress` or `--diag-format` on the command line,
+// and with an xlc that has no `--progress`, xlc writes to the terminal itself.
+from "std" import String, Option, Result, format, files, jsonPointerGet, jsonText, jsonValid
+from "std/io" import eprint
+from "../core/problem" import Problem
+from "../core/host" import variable
+from "../core/proc" import Line, call, capture, callLines
+
+/// The member `name` of the event `line`: a string decoded, anything else as written; empty without one.
+fn field(line: *String, name: str) -> String {
+    local pointer = format("/{}", name)
+    local span = jsonPointerGet(line, &pointer)
+    if span.end <= span.at { return String() }
+    return line.at(span.at) == b'"' ? jsonText(line, span.at, span.end) : line.slice(span.at, span.end - span.at)
+}
+
+/// `1234.567` milliseconds as `1.23`.
+fn seconds(ms: *String) -> String {
+    local whole: i64 = 0
+    for c in ms.asStr() {
+        if c < b'0' || c > b'9' { break }
+        whole = whole * 10 + (c - b'0') as i64
+    }
+    local hundredths = whole / 10
+    return format("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
+/// The version in the directory of a module root: `.../xl-web@v0.3.0/src` for a package, `.../std/v1.11.0` for the stdlib; empty for
+/// a directory without one, such as a checkout.
+fn versionOf(name: *String, dir: *String) -> String {
+    local path = dir.replace("\\", "/")
+    local mark = name.equals("std") ? String("/std/v") : format("{}@", name)
+    local at = path.find(mark.asStr())
+    if at < 0 { return String() }
+    local start = at as usize + mark.length() - (name.equals("std") ? 1 : 0)
+    local rest = path.slice(start, path.length() - start)
+    local end = rest.find("/")
+    return end < 0 ? rest : rest.slice(0, end as usize)
+}
+
+class Display {
+    line: *Line
+    lasting: bool      // print the lines that stay
+    terminal: bool     // stderr takes escape sequences
+    color: bool
+    shown: bool        // the line of the running stage is on the terminal
+    root: String       // the program, printed after its packages
+
+    fn init(self, line: *Line, lasting: bool) {
+        self.line = line
+        self.lasting = lasting
+        self.terminal = files.enableEscapes(2)
+        local forced = variable("XLANG_COLOR")
+        self.color = forced.equals("always") || (!forced.equals("never") && self.terminal && variable("NO_COLOR").length() == 0)
+    }
+
+    fn clear(self) {
+        if self.shown { eprint("\r\x1b[K") }
+        self.shown = false
+    }
+
+    fn print(self, text: *String) {
+        self.clear()
+        eprint("{}\n", text.asStr())
+    }
+
+    /// A line that stays: its first word is highlighted.
+    fn say(self, word: str, rest: *String) {
+        if !self.lasting { return }
+        local text = self.color ? format("\x1b[1;32m{}\x1b[0m {}", word, rest) : format("{} {}", word, rest)
+        self.print(&text)
+    }
+
+    fn package(self, name: *String) {
+        local prefix = format("{}=", name)
+        local text = name.clone()
+        local slash = name.findLast("/")
+        if slash >= 0 { text = name.slice(slash as usize + 1, name.length() - slash as usize - 1) }
+        for a in self.line.args {
+            if !a.startsWith(prefix.asStr()) { continue }
+            local dir = a.slice(prefix.length(), a.length() - prefix.length())
+            local version = versionOf(name, &dir)
+            if version.length() > 0 {
+                text.append(" ")
+                text.append(&version)
+                break
+            }
+        }
+        self.say("Compiling", &text)
+    }
+
+    /// One line of xlc's stderr.
+    fn take(self, line: *String) {
+        if !line.startsWith("{\"event\":") || !jsonValid(line) {
+            self.print(line)
+            return
+        }
+        local event = field(line, "event")
+        if event.equals("start") {
+            // The program as seen from the current directory.
+            self.root = field(line, "root")
+            local here = files.currentDir()
+            local n = here.length()
+            if self.root.startsWith(here.asStr()) && self.root.length() > n + 1 && (self.root.at(n) == b'/' || self.root.at(n) == b'\\') {
+                self.root = self.root.slice(n + 1, self.root.length() - n - 1)
+            }
+        } else if event.equals("package") {
+            local name = field(line, "name")
+            self.package(&name)
+        } else if event.equals("progress") {
+            if !self.terminal { return }
+            eprint("\r\x1b[K  {} {}/{}", field(line, "stage").asStr(), field(line, "done").asStr(), field(line, "total").asStr())
+            self.shown = true
+        } else if event.equals("stage-end") {
+            self.clear()
+            if field(line, "name").equals("load") && !field(line, "done").equals("0") { self.say("Compiling", &self.root) }
+        } else if event.equals("diagnostic") || event.equals("error") {
+            local text = field(line, "rendered")
+            self.print(&text)
+        } else if event.equals("finish") {
+            self.clear()
+            local errors = field(line, "errors")
+            if !errors.equals("0") {
+                local text = format("{} error(s), {} warning(s)", &errors, field(line, "warnings").asStr())
+                if self.color { text = format("\x1b[1;31m{}\x1b[0m", &text) }
+                self.print(&text)
+            }
+            if field(line, "ok").equals("true") {
+                local ms = field(line, "ms")
+                local text = format("in {}s", seconds(&ms).asStr())
+                self.say("Finished", &text)
+            }
+        }
+    }
+}
+
+/// Whether the compiler of `l` has `--progress`.
+fn reports(l: *Line) -> bool {
+    local help = Line(&l.program)
+    help.add("--help")
+    switch capture(&help, "E0790") {
+        case Result.Ok(text) { return text.contains("--progress") }
+        case Result.Err(p) { }
+    }
+    return false
+}
+
+/// Runs the compiler line `l` and shows its work; `lasting`: also the lines that stay (`xl build`, `xl check`). Its exit status.
+export fn compileShown(l: *Line, lasting: bool) -> Result<i32, Problem> {
+    local colored = false
+    for a in l.args {
+        if a.startsWith("--progress") || a.equals("--diag-format") || a.startsWith("--diag-format=") { return call(l, "E0790") }
+        if a.equals("--color") || a.startsWith("--color=") { colored = true }
+    }
+    if !reports(l) { return call(l, "E0790") }
+    local display = Display(l, lasting)
+    l.add("--progress=json")
+    if !colored { l.add(display.color ? "--color=always" : "--color=never") }
+    local code = callLines(l, "E0790", |line: *String| display.take(line))
+    display.clear()
+    return code
+}

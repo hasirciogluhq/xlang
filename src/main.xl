@@ -19,7 +19,7 @@ from "sysroot/command" import sysrootMain
 from "self/command" import selfUpdateMain
 from "complete/command" import completionMain, completeMain
 
-define BUILD_NOTES = "Flags are xlc's own (`xlc --help`: -O2, -o out, --emit=obj, -D NAME=VALUE, --target, ...) and pass through\nunchanged; --std=<dir> replaces the stdlib. Without a file, main.xl of the project root (the directory of the nearest\nxlang.toml) or of the current directory is used. Builds never touch the network. XL_VERBOSE=1 prints the xlc command line."
+define BUILD_NOTES = "Flags are xlc's own (`xlc --help`: -O2, -o out, --emit=obj, -D NAME=VALUE, --target, ...) and pass through\nunchanged; --std=<dir> replaces the stdlib. Without a file, main.xl of the project root (the directory of the nearest\nxlang.toml) or of the current directory is used. Builds never touch the network. The packages and the\nstage being compiled are shown on stderr (`run`: the stage only, on a terminal); --progress=none turns that off.\nXL_VERBOSE=1 prints the xlc command line."
 define CHECK_HELP = "usage: xl check [flags] [file.xl] [flags]\n\nType-checks a program with the project's stdlib and packages; writes nothing.\n"
 define BUILD_HELP = "usage: xl build [flags] [file.xl] [flags]\n\nBuilds an executable next to the file (or what --emit asks for) with the project's stdlib and packages.\n"
 define RUN_HELP = "usage: xl run [flags] [file.xl] [program arguments...]\n       xl run [flags] -- [program arguments...]\n\nBuilds the program into a temporary directory and runs it; everything after the file or `--` goes to the\nprogram, and its exit status becomes xl's.\n"

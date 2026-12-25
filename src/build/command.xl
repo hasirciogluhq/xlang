@@ -27,10 +27,11 @@ from "../core/proc" import Line, call
 from "../pkg/manifest" import findManifest, importRootOf
 from "../sysroot/command" import windowsSysroot
 from "setup" import Setup, setupOf
+from "progress" import compileShown
 
 /// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
 /// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
-define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --explain --dump-layout --crt --sysroot --subsystem "
+define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --progress --explain--dump-layout --crt --sysroot --subsystem "
 
 /// A command line split into its parts.
 export class Request {
@@ -140,13 +141,14 @@ fn needsSysroot(flags: *Vec<String>) -> bool {
     return flagValue(flags, "--emit").equals("driver") || crt.equals("static") || crt.equals("dynamic")
 }
 
-/// Runs xlc; its own diagnostics are the output, so a failed compile is only its exit status.
-export fn compile(l: *Line) -> Result<i32, Problem> {
+/// Runs xlc and shows its work (build/progress.xl); `lasting`: also the lines that stay. The diagnostics are the output, so a failed
+/// compile is only its exit status.
+export fn compile(l: *Line, lasting: bool) -> Result<i32, Problem> {
     if variable("XL_VERBOSE").length() > 0 {
         local text = l.text()
         println("xl: {}", &text)
     }
-    return call(l, "E0790")
+    return compileShown(l, lasting)
 }
 
 fn checkOrBuild(args: *Vec<String>, check: bool) -> Result<i32, Problem> {
@@ -154,7 +156,7 @@ fn checkOrBuild(args: *Vec<String>, check: bool) -> Result<i32, Problem> {
     local file = rootFile(&r)?
     local l = compileLine(&r, &file)?
     if check { l.add("--check") }
-    return compile(&l)
+    return compile(&l, true)
 }
 
 /// `$TMPDIR`, or `/tmp` (`%TEMP%` on Windows).
@@ -187,7 +189,7 @@ fn run(args: *Vec<String>) -> Result<i32, Problem> {
     local name = exe("program")
     local program = joinS(&dir, &name)
     l.add("-o").addS(&program)
-    local built = compile(&l)?
+    local built = compile(&l, false)?
     if built != 0 { return Result.Ok(built) }
     local p = Line(&program)
     for a in r.args { p.addS(a) }
