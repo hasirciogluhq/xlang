@@ -56,14 +56,14 @@ irm https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.15/instal
 
 `bash -s -- --version latest-rc` (or `latest-stable`, or a tag) picks another release.
 
-To remove xlang, including what older versions installed, run the uninstall script from the `development` branch. It lists what it finds and asks what to remove:
+To remove xlang, including what older versions installed, run the uninstall script from the `main` branch. It lists what it finds and asks what to remove:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.sh | bash
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scripts/uninstall.ps1 | iex   # Windows
+irm https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.ps1 | iex   # Windows
 ```
 
 The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](xlang-docs/src/content/docs/compiler/install.md).
@@ -100,11 +100,11 @@ cd .. && test/run.sh ./xl "$(command -v xlc)" xl-std/src
 
 ## Status
 
-`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `development` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md), and what comes next in the [roadmap](ROADMAP.md).
+`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `main` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](xlang-docs/src/content/docs/known-limitations.md), and what comes next in the [roadmap](ROADMAP.md).
 
 ## Releases
 
-Releases are made by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/) on `development` (`feat(pkg): ...`, `fix(lc): ...`). It keeps a release pull request open; merging it writes `CHANGELOG.md`, sets the tag in the install commands above, tags the merge commit and starts `.github/workflows/release.yml`, which tests the tag, attaches the archives and publishes the release, a draft until then.
+Releases are made by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/) on `main` (`feat(pkg): ...`, `fix(lc): ...`). It keeps a release pull request open; merging it writes `CHANGELOG.md`, sets the tag in the install commands above, tags the merge commit and starts `.github/workflows/release.yml`, which tests the tag, attaches the archives and publishes the release, a draft until then.
 
 ## Contributing
 

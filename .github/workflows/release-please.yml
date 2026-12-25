@@ -1,7 +1,7 @@
 name: release-please
 
 # release-please (https://github.com/googleapis/release-please) keeps one release pull request open
-# on development. It reads the Conventional Commits pushed since the last release, picks the next
+# on main. It reads the Conventional Commits pushed since the last release, picks the next
 # version (vX.Y.Z-rc.N while release-please-config.json says "prerelease"; a `Release-As: X.Y.Z`
 # footer picks it by hand) and sets it in README.md, .release-please-manifest.json and CHANGELOG.md.
 # Merging that pull request tags the merge commit and creates the GitHub release as a draft.
@@ -16,7 +16,7 @@ name: release-please
 
 on:
   push:
-    branches: [development]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-          target-branch: development
+          target-branch: main
 
       - name: Build and publish the release
         if: ${{ steps.release.outputs.release_created }}

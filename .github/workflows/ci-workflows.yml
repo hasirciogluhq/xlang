@@ -2,13 +2,13 @@ name: ci-workflows
 
 # Tests the two reusable workflows other projects call, xl-ci.yml and xl-release.yml, on the program in test/ci-program: its tests on
 # every runner, then a dry run of a release (everything but release-please and the upload), whose archives are checked, unpacked and
-# run on the OS and CPU they are for. When that passes on development, the tag projects name, `ci-v0`, moves to the commit.
+# run on the OS and CPU they are for. When that passes on main, the tag projects name, `ci-v0`, moves to the commit.
 #
 # The `ci-` prefix keeps the tag apart from the releases of xl: `v*` starts release.yml.
 
 on:
   push:
-    branches: [development]
+    branches: [main]
     paths:
       - ".github/workflows/ci-workflows.yml"
       - ".github/workflows/xl-ci.yml"

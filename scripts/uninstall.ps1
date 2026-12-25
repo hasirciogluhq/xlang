@@ -1,9 +1,9 @@
 # Removes xlang from this Windows machine: every file that `xl`, `xl lc`, `xl std`, the install script or the VS Code extension put in a
 # well-known place (Linux and macOS: scripts/uninstall.sh).
 #
-#   irm https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scripts/uninstall.ps1 | iex
+#   irm https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.ps1 | iex
 #
-# Unlike the install scripts this one is not a release asset: it lives on the `development` branch and is used from there, so it
+# Unlike the install scripts this one is not a release asset: it lives on the `main` branch and is used from there, so it
 # always knows every layout up to the newest. It scans, prints a numbered list, and asks which entries to remove (`all`, numbers
 # and ranges such as `1 3 5-7`, or nothing).
 #

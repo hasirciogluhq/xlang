@@ -11,7 +11,7 @@ name: ci
 
 on:
   push:
-    branches: [development]
+    branches: [main]
   pull_request:
   workflow_call:
     inputs:

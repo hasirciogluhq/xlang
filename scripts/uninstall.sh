@@ -2,9 +2,9 @@
 # Removes xlang from this machine (Linux and macOS; Windows: scripts/uninstall.ps1): every file that any version of `xl`, the
 # older `xlang` binary, its Homebrew formula, `xl lc` or the VS Code extension put in a well-known place.
 #
-#   curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/development/scripts/uninstall.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.sh | bash
 #
-# Unlike the install scripts this one is not a release asset: it lives on the `development` branch and is used from there, so it
+# Unlike the install scripts this one is not a release asset: it lives on the `main` branch and is used from there, so it
 # always knows every layout up to the newest. It scans, prints a numbered list, and asks which entries to remove (`all`, numbers
 # and ranges such as `1 3 5-7`, or nothing). The answer is read from the terminal, so it works through a pipe.
 #

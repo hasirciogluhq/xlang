@@ -167,7 +167,7 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.tag }}
       - id: toolchain
-        uses: hasirciogluhq/xlang/.github/actions/toolchain@development
+        uses: hasirciogluhq/xlang/.github/actions/toolchain@main
         with:
           xl-version: ${{ inputs.xl-version }}
           xlc-version: ${{ inputs.xlc-version }}
