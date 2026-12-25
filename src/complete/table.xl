@@ -1,0 +1,111 @@
+// What `xl completion` offers: every command, the kind of its arguments and its flags. test/run.sh compares the commands with
+// `xl help`, so a new command cannot be forgotten here.
+
+/// What the arguments of a command are.
+export enum Kind: i32 {
+    Nothing
+    Group         // a command of its own: `xl pkg add`
+    Source        // .xl files and directories
+    Program       // an .xl file, then the program's own arguments (any file)
+    Script        // a name of [scripts], then its own arguments (any file)
+    Dependency    // the repositories xlang.toml lists
+    Compiler      // the installed compiler tags
+    Library       // the installed stdlib tags
+    Layout        // main or lib
+    Shell         // the shells of `xl completion`
+}
+
+export struct Command {
+    path: str      // the words after `xl`
+    help: str
+    kind: Kind
+}
+
+export struct Flag {
+    of: str        // the paths of the commands that take it, each between two commas
+    name: str      // ends with `=` when the value follows it directly
+    help: str
+}
+
+/// Every command, in the order of `xl help`.
+export fn commands() -> []Command {
+    return COMMANDS[..]
+}
+
+/// Every flag worth offering; the compiler's rare ones are in `xlc --help`.
+export fn flags() -> []Flag {
+    return FLAGS[..]
+}
+
+define BUILDS = ",run,build,check,test,"
+
+const COMMANDS: [Command; 40] = [
+    Command { path: "run", help: "build and run a program", kind: Kind.Program },
+    Command { path: "build", help: "build an executable", kind: Kind.Source },
+    Command { path: "check", help: "type-check without writing anything", kind: Kind.Source },
+    Command { path: "test", help: "build and run the tests", kind: Kind.Source },
+    Command { path: "task", help: "run a command of [scripts] in xlang.toml", kind: Kind.Script },
+    Command { path: "env", help: "show the compiler, stdlib and packages of a build", kind: Kind.Source },
+    Command { path: "fmt", help: "format the .xl files", kind: Kind.Source },
+    Command { path: "new", help: "a new project in a new directory", kind: Kind.Layout },
+    Command { path: "init", help: "a new project in this directory", kind: Kind.Layout },
+    Command { path: "pkg", help: "the packages of the project", kind: Kind.Group },
+    Command { path: "pkg add", help: "add dependencies without downloading", kind: Kind.Nothing },
+    Command { path: "pkg install", help: "download the dependencies, or add new ones", kind: Kind.Nothing },
+    Command { path: "pkg update", help: "move dependencies to their newest release", kind: Kind.Dependency },
+    Command { path: "pkg remove", help: "remove dependencies", kind: Kind.Dependency },
+    Command { path: "pkg list", help: "show the locked packages", kind: Kind.Nothing },
+    Command { path: "pkg tree", help: "show which package needs which", kind: Kind.Nothing },
+    Command { path: "pkg outdated", help: "show the dependencies with a newer release", kind: Kind.Nothing },
+    Command { path: "pkg clean", help: "delete the download cache", kind: Kind.Nothing },
+    Command { path: "lc", help: "the installed compilers", kind: Kind.Group },
+    Command { path: "lc install", help: "install a compiler release", kind: Kind.Nothing },
+    Command { path: "lc update", help: "install the newest compiler", kind: Kind.Nothing },
+    Command { path: "lc list", help: "show the installed compilers", kind: Kind.Nothing },
+    Command { path: "lc use", help: "make an installed compiler active", kind: Kind.Compiler },
+    Command { path: "lc remove", help: "remove installed compilers", kind: Kind.Compiler },
+    Command { path: "lc clean", help: "remove every compiler but the active one", kind: Kind.Nothing },
+    Command { path: "std", help: "the installed standard libraries", kind: Kind.Group },
+    Command { path: "std install", help: "install a stdlib release", kind: Kind.Nothing },
+    Command { path: "std update", help: "install the newest stdlib", kind: Kind.Nothing },
+    Command { path: "std list", help: "show the installed stdlibs", kind: Kind.Nothing },
+    Command { path: "std use", help: "make an installed stdlib active", kind: Kind.Library },
+    Command { path: "std remove", help: "remove installed stdlibs", kind: Kind.Library },
+    Command { path: "std clean", help: "remove every stdlib but the active one", kind: Kind.Nothing },
+    Command { path: "sysroot", help: "Microsoft's libraries for Windows builds", kind: Kind.Group },
+    Command { path: "sysroot install", help: "download the libraries", kind: Kind.Nothing },
+    Command { path: "sysroot list", help: "show the installed libraries", kind: Kind.Nothing },
+    Command { path: "sysroot remove", help: "delete the libraries", kind: Kind.Nothing },
+    Command { path: "completion", help: "print the completion script of a shell", kind: Kind.Shell },
+    Command { path: "self-update", help: "replace this xl with the newest release", kind: Kind.Nothing },
+    Command { path: "version", help: "print the version", kind: Kind.Nothing },
+    Command { path: "help", help: "list the commands", kind: Kind.Nothing },
+]
+
+const FLAGS: [Flag; 25] = [
+    Flag { of: BUILDS, name: "-O2", help: "optimize" },
+    Flag { of: BUILDS, name: "-O3", help: "optimize more" },
+    Flag { of: BUILDS, name: "-g", help: "debug information" },
+    Flag { of: ",build,", name: "-o", help: "the output file" },
+    Flag { of: ",build,", name: "--emit=", help: "exe, obj, header, static, shared, driver" },
+    Flag { of: BUILDS, name: "--target=", help: "the target triple" },
+    Flag { of: BUILDS, name: "--safety=", help: "checked or unchecked" },
+    Flag { of: BUILDS, name: "-D", help: "define NAME or NAME=VALUE" },
+    Flag { of: ",run,build,check,test,env,", name: "--std=", help: "replace the stdlib" },
+    Flag { of: ",env,", name: "--json", help: "one JSON object" },
+    Flag { of: ",test,", name: "--exclude", help: "skip the files a pattern selects" },
+    Flag { of: ",test,", name: "--jobs", help: "files at once" },
+    Flag { of: ",test,", name: "--quiet", help: "the output of failures only" },
+    Flag { of: ",test,", name: "--fail-fast", help: "stop at the first failure" },
+    Flag { of: ",test,", name: "--list", help: "print the selected files" },
+    Flag { of: ",test,", name: "--no-color", help: "plain output" },
+    Flag { of: ",fmt,", name: "--check", help: "name the files a format would change" },
+    Flag { of: ",fmt,", name: "--diff", help: "print the changes" },
+    Flag { of: ",fmt,", name: "--stdin", help: "standard input to standard output" },
+    Flag { of: ",fmt,", name: "--indent", help: "the indent width" },
+    Flag { of: ",sysroot install,", name: "--accept-license", help: "accept Microsoft's licenses" },
+    Flag { of: ",sysroot install,", name: "--arch", help: "x64, arm64, x86" },
+    Flag { of: ",sysroot install,", name: "--parts", help: "crt, sdk, wdk" },
+    Flag { of: ",self-update,", name: "--check", help: "only report" },
+    Flag { of: ",self-update,", name: "--force", help: "reinstall or downgrade" },
+]

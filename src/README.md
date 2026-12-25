@@ -14,7 +14,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 
 | Path | Content |
 | --- | --- |
-| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `self-update`, `version`, `help` |
+| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
 | `core/problem.xl` | `Problem` (code, message, fix) and the `Done`/`fail`/`finish` helpers every command returns through |
 | `core/host.xl` | OS and CPU names, `$XLANG_HOME`, environment variables, path joining |
 | `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio) and `capture` (collect stdout) |
@@ -44,4 +44,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
 | `task/command.xl` | `xl task`: the `[scripts]` table of xlang.toml, run by the system's shell |
 | `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
+| `complete/command.xl` | `xl completion`, and `xl __complete`, which its scripts call for the candidates |
+| `complete/table.xl` | what completion offers: the commands, the kinds of their arguments, their flags |
+| `complete/shells.xl` | the scripts for bash, zsh, fish and PowerShell |
 | `self/command.xl` | `xl self-update` |

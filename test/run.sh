@@ -529,6 +529,29 @@ printf '[scripts]\nbroken = 5\n' >"$tasks/xlang.toml"
 inside "$tasks" "$xl" task
 expect "a script that is no string is E0740" 1 "xlang.toml:2"
 
+# --- xl completion: the commands on offer are those of `xl help`, the scripts work in the installed shells -------------------------
+run "$xl" help
+listed=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^  \([a-z-]*\) .*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
+run "$xl" __complete bash 0 ""
+offered=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^\([a-z-]*\)\t.*/\1/p' | grep -vx help | LC_ALL=C sort | tr '\n' ' ')
+out="$offered"
+expect "completion offers every command of xl help" 0 "$listed"
+for group in pkg lc std sysroot; do
+  run "$xl" "$group" help
+  # crt, sdk and wdk are the parts of `xl sysroot`, not commands.
+  listed=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^  \([a-z]\{1,\}\) .*/\1/p' | grep -vxE 'crt|sdk|wdk' | LC_ALL=C sort -u | tr '\n' ' ')
+  run "$xl" __complete bash 1 "$group" ""
+  out=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^\([a-z-]*\)\t.*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
+  expect "completion offers every command of xl $group" 0 "$listed"
+done
+run "$xl" completion tcsh
+expect "completion for another shell is E0740" 1 "E0740"
+mkdir -p "$work/onpath"
+cp "$xl" "$work/onpath/xl$EXE"
+run "$root/test/shells.sh" "$work/onpath"
+expect "completion in the shells" 0 " 0 failed"
+printf '%s\n' "$out" | grep -E '^(skip|shells)' | awk '{ print "     " $0 }'
+
 # --- xl fmt: the formatter -------------------------------------------------------------------------------------------------------------------------
 mkdir -p "$work/fmtp"
 cat >"$work/fmtp/a.xl" <<'EOF'

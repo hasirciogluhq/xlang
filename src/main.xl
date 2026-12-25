@@ -15,6 +15,7 @@ from "task/command" import taskMain
 from "new/command" import newMain
 from "sysroot/command" import sysrootMain
 from "self/command" import selfUpdateMain
+from "complete/command" import completionMain, completeMain
 
 define BUILD_NOTES = "Flags are xlc's own (`xlc --help`: -O2, -o out, --emit=obj, -D NAME=VALUE, --target, ...) and pass through\nunchanged; --std=<dir> replaces the stdlib. Without a file, main.xl of the project root (the directory of the nearest\nxlang.toml) or of the current directory is used. Builds never touch the network. XL_VERBOSE=1 prints the xlc command line."
 define CHECK_HELP = "usage: xl check [flags] [file.xl] [flags]\n\nType-checks a program with the project's stdlib and packages; writes nothing.\n"
@@ -56,6 +57,7 @@ fn usage() {
     println("  lc <command>                      the compiler: install, update, list, use, remove, clean")
     println("  std <command>                     the standard library: install, update, list, use, remove, clean")
     println("  sysroot <command>                 Microsoft's libraries for Windows builds: install, list, remove")
+    println("  completion <shell>                the completion script of bash, zsh, fish or powershell")
     println("  self-update [--check] [--force]   replace this xl with the newest release")
     println("  version                           print the version")
     println("")
@@ -92,6 +94,8 @@ fn usage() {
     if cmd.equals("env") { return envMain(&rest) }
     if cmd.equals("fmt") { return fmtMain(&rest) }
     if cmd.equals("new") || cmd.equals("init") { return newMain(&cmd, &rest) }
+    if cmd.equals("completion") { return completionMain(&rest) }
+    if cmd.equals("__complete") { return completeMain(&rest) }
     if cmd.equals("self-update") { return selfUpdateMain(&rest) }
     eprintln("error: unknown command `{}`", &cmd)
     eprintln("  fix: see `xl help`")
