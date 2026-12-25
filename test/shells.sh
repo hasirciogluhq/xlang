@@ -32,7 +32,8 @@ cases() {
 bash_offers() { bash --norc --noprofile "$work/offers.bash" "$1"; }
 cat >"$work/offers.bash" <<'EOF'
 # Splits the line as Readline does, blanks and `=` and `:` as words of their own, and calls the completion function.
-source <(xl completion bash)
+# `source <(...)` reads nothing in Bash 3.2, the one of macOS.
+eval "$(xl completion bash)"
 COMP_LINE=$1; COMP_POINT=${#1}; COMP_WORDS=(); word=
 for ((i = 0; i < ${#1}; i++)); do
   c=${1:i:1}
@@ -52,19 +53,32 @@ cases bash
 check bash 'xl run ' 'app.xl subdir' "$(bash_offers 'xl run ')"
 
 if command -v zsh >/dev/null; then
-  # A real interactive zsh on a pseudo terminal; the candidates are caught where the completion system adds them.
+  # A real interactive zsh on a pseudo terminal; the candidates are caught where the completion system adds them. The setup is a
+  # start-up file, and the line is typed only once the line editor runs: macOS drops what is typed before it takes the terminal over.
+  mkdir .zsh
+  cat >"$work/.zsh/.zshrc" <<'EOF'
+PROMPT=
+autoload -Uz compinit
+compinit -u -d $ZDOTDIR/.zcompdump
+source <(xl completion zsh)
+compadd() { local -a hits; builtin compadd -O hits "$@"; (( $#hits )) && print -rl -- "${hits[@]}" >>$ZDOTDIR/hits; builtin compadd "$@" }
+finish() { zle complete-word; : >$ZDOTDIR/done }
+zle -N finish
+bindkey '^X' finish
+zle-line-init() { : >$ZDOTDIR/ready }
+zle -N zle-line-init
+EOF
   cat >"$work/offers.zsh" <<'EOF'
 zmodload zsh/zpty
-zpty z zsh -f -i
-zpty -w z "PROMPT=; stty -echo; autoload -Uz compinit; compinit -u -d $PWD/.zcompdump; source <(xl completion zsh)"
-zpty -w z 'compadd() { local -a hits; builtin compadd -O hits "$@"; (( $#hits )) && print -rl -- "${hits[@]}" >>'$PWD'/hits; builtin compadd "$@" }'
-zpty -w z 'finish() { zle complete-word; : >'$PWD'/done }; zle -N finish; bindkey "^X" finish; : >'$PWD'/ready'
-for i in {1..100}; do [[ -e ready ]] && break; sleep 0.1; done
+export ZDOTDIR=$PWD/.zsh
+zpty z zsh -d -i
+for i in {1..100}; do [[ -e .zsh/ready ]] && break; sleep 0.1; done
 zpty -w -n z "$1"$'\x18'
-for i in {1..100}; do [[ -e done ]] && break; sleep 0.1; done
+for i in {1..100}; do [[ -e .zsh/done ]] && break; sleep 0.1; done
+if [[ -e .zsh/hits ]]; then sort -u .zsh/hits
+else print -u2 "zsh offered nothing; ready and done:" .zsh/(ready|done)(N); zpty -r -t z out && print -u2 -r -- "$out"; fi
 zpty -d z
-[[ -e hits ]] && sort -u hits
-rm -f hits ready done
+rm -f .zsh/(hits|ready|done)(N)
 EOF
   zsh_offers() { zsh -f "$work/offers.zsh" "$1"; }
   cases zsh
