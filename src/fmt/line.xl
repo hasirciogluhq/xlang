@@ -1,0 +1,159 @@
+// One source line as the formatter sees it: its code with the spacing normalized, its `//` comment verbatim, its brackets, and the
+// columns it had in the source.
+//
+// A line is scanned on its own because the language makes that safe: the only comment is the `//` line comment, and string and
+// character literals never span a line break (xlc lexer: strings.xl "may not span a line break").
+from "std" import String, endsWith, startsWith
+
+define TAB = 9
+
+/// true when `c` opens a scope: a block, a call or an index.
+export fn opens(c: u8) -> bool {
+    return c == b'{' || c == b'(' || c == b'['
+}
+
+/// true when `c` closes one.
+export fn closes(c: u8) -> bool {
+    return c == b'}' || c == b')' || c == b']'
+}
+
+fn isSpace(c: u8) -> bool { return c == b' ' || c == TAB }
+
+/// The column after `c` at column `at`: a tab goes to the next multiple of `width`, a UTF-8 continuation byte takes no column.
+fn advance(at: i32, c: u8, width: i32) -> i32 {
+    if c == TAB { return (at / width + 1) * width }
+    return (c & 0xC0) == 0x80 ? at : at + 1
+}
+
+/// The column after `text` written from column `start`.
+export fn columnAfter(text: str, start: i32, width: i32) -> i32 {
+    local at = start
+    for c in text { at = advance(at, c, width) }
+    return at
+}
+
+export class Line {
+    code: String          // the code with its spacing normalized; empty on a blank or comment-only line
+    comment: String       // the text after `//`, verbatim; empty when there is none
+    hasComment: bool
+    brackets: String      // the brackets of the code outside literals, in order
+    indent: i32           // the source column of the first byte that is no space
+    end: i32              // the source column after the code
+    commentAt: i32        // the source column of the comment
+
+    /// Scans one source line; `width` is the width of a tab.
+    ///
+    /// Spaces and tabs outside a literal collapse to one space. It is dropped after `(` and `[`, before `)`, `]`, `,` and `;`;
+    /// it is added after `,` and `;`, before a `{` that follows code and before the `}` of a block with content.
+    fn init(self, raw: str, width: i32) {
+        self.code = String()
+        self.comment = String()
+        self.hasComment = false
+        self.brackets = String()
+        self.indent = 0
+        self.end = 0
+        self.commentAt = 0
+        local column: i32 = 0
+        local space = false      // a space waits before the next code byte
+        local quote: u8 = 0      // the quote that ends the literal the scan is in; 0 outside
+        local escaped = false
+        // The CR of a CRLF file is not part of the line.
+        local n = raw.len > 0 && raw[raw.len - 1] == b'\r' ? raw.len - 1 : raw.len
+        for i in 0..n {
+            local c = raw[i]
+            local at = column
+            column = advance(column, c, width)
+            if quote != 0 {
+                self.code.push(c)
+                self.end = column
+                if escaped { escaped = false }
+                else if c == b'\\' { escaped = true }
+                else if c == quote { quote = 0 }
+                continue
+            }
+            if isSpace(c) {
+                space = self.code.length() > 0
+                continue
+            }
+            if self.code.length() == 0 { self.indent = at }
+            if c == b'/' && i + 1 < n && raw[i + 1] == b'/' {
+                self.hasComment = true
+                self.comment.append(raw[i + 2..n])
+                self.commentAt = at
+                return
+            }
+            // The empty parts of a `for ; ; step` keep their spacing.
+            if c == b';' && self.emptyPart() { space = isSpace(raw[i - 1]) }
+            else if c == b')' || c == b']' || c == b',' || c == b';' { space = false }
+            if self.spaceBefore(c, space) { self.code.push(b' ') }
+            self.code.push(c)
+            self.end = column
+            space = c == b',' || c == b';'
+            if c == b'"' || c == b'\'' { quote = c }
+            if opens(c) || closes(c) { self.brackets.push(c) }
+        }
+    }
+
+    /// Whether the code ends where a `for` has a part that can be empty.
+    fn emptyPart(self) -> bool { return endsWith(self.code.asStr(), ";") || self.code.asStr() == "for" || endsWith(self.code.asStr(), " for") }
+
+    /// Whether a space goes before the code byte `c`; `written`: the source, or the byte before, asks for one.
+    fn spaceBefore(self, c: u8, written: bool) -> bool {
+        if self.code.length() == 0 { return false }
+        local prev = self.last()
+        if prev == b'(' || prev == b'[' { return false }
+        if c == b'}' { return written || prev != b'{' }
+        return written || (c == b'{' && prev != b'{')
+    }
+
+    /// The last byte of the code, which is not empty.
+    fn last(self) -> u8 { return self.code.asStr()[self.code.length() - 1] }
+
+    fn blank(self) -> bool { return self.code.length() == 0 && !self.hasComment }
+
+    fn startsWithCloser(self) -> bool { return self.code.length() > 0 && closes(self.code.asStr()[0]) }
+
+    /// `#if`, `#else`, `#define`, ...
+    fn directive(self) -> bool { return self.code.length() > 0 && self.code.asStr()[0] == b'#' }
+
+    /// Whether the code ends in an operator that needs an operand after it. `++`, `--`, a `?`
+    /// right behind its operand and the `:` of a label end a statement.
+    fn endsOpen(self) -> bool {
+        if self.code.length() == 0 { return false }
+        local s = self.code.asStr()
+        local c = s[s.len - 1]
+        local twice = s.len > 1 && s[s.len - 2] == c
+        switch c {
+            case b'+', b'-' { return !twice }
+            case b'?', b':' { return s.len > 1 && s[s.len - 2] == b' ' }
+            case b'=', b'*', b'/', b'%', b'&', b'|', b'^' { return true }
+            default { return false }
+        }
+    }
+
+    /// Whether the code is a clause of a contract. The contract words are names elsewhere: `invariant = 1`, `invariant: i32`.
+    fn contract(self) -> bool {
+        local s = self.code.asStr()
+        for word in ["requires ", "ensures ", "invariant ", "decreases "] {
+            if !startsWith(s, *word) || s.len == word.len { continue }
+            switch s[word.len] {
+                case b'=', b':', b'+', b'*', b'/', b'%', b'<', b'>', b'|', b'^', b'.' { return false }
+                default { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whether the code starts with an operator that needs an operand before it. `*p`, `&x` and `-x` start a statement too.
+    fn startsInside(self) -> bool {
+        if self.code.length() == 0 { return false }
+        local s = self.code.asStr()
+        local twice = s.len > 1 && s[1] == s[0]
+        switch s[0] {
+            case b'.', b'?', b':', b'/', b'%', b'^', b'=', b'<', b'>' { return true }
+            case b'+' { return !twice }
+            case b'&', b'|' { return twice }
+            default { return s.len > 1 && s[1] == b' ' && (s[0] == b'-' || s[0] == b'*') }
+        }
+    }
+}
