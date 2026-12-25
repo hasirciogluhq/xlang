@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.0-rc.14](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.13...v1.0.0-rc.14) (2026-12-25)
+
+
+### Bug Fixes
+
+* **completion:** the bash line to set it up works in Bash 3.2 of macOS ([d1eb697](https://github.com/hasirciogluhq/xlang/commit/d1eb697c438503a1f8cf10b19106cac56f8ed83c))
+* **release:** releases have the macOS archives again ([d1eb697](https://github.com/hasirciogluhq/xlang/commit/d1eb697c438503a1f8cf10b19106cac56f8ed83c))
+
 ## [1.0.0-rc.13](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.12...v1.0.0-rc.13) (2026-12-25)
 
 
