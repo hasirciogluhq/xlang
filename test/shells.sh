@@ -6,8 +6,8 @@
 set -u
 bin=$(cd "$1" && pwd)
 export PATH="$bin:$PATH"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); zdot=$(mktemp -d)
+trap 'rm -rf "$work" "$zdot"' EXIT
 cd "$work" || exit 1
 mkdir subdir; touch notes.txt app.xl
 printf '[scripts]\nserve = "echo serving"\nstop = "echo stopping"\n\n[dependencies]\n"github.com/u/one" = "v1.0.0"\n' >xlang.toml
@@ -54,9 +54,10 @@ check bash 'xl run ' 'app.xl subdir' "$(bash_offers 'xl run ')"
 
 if command -v zsh >/dev/null; then
   # A real interactive zsh on a pseudo terminal; the candidates are caught where the completion system adds them. The setup is a
-  # start-up file, and the line is typed only once the line editor runs: macOS drops what is typed before it takes the terminal over.
-  mkdir .zsh
-  cat >"$work/.zsh/.zshrc" <<'EOF'
+  # start-up file, and the line is typed only once the line editor runs. The output is read all the time: on macOS a shell that sets
+  # its terminal up waits until what it printed was read.
+  export ZDOTDIR=$zdot
+  cat >"$zdot/.zshrc" <<'EOF'
 PROMPT=
 autoload -Uz compinit
 compinit -u -d $ZDOTDIR/.zcompdump
@@ -70,15 +71,21 @@ zle -N zle-line-init
 EOF
   cat >"$work/offers.zsh" <<'EOF'
 zmodload zsh/zpty
-export ZDOTDIR=$PWD/.zsh
-zpty z zsh -d -i
-for i in {1..100}; do [[ -e .zsh/ready ]] && break; sleep 0.1; done
+zpty -b z zsh -d -i
+await() {
+  for i in {1..100}; do
+    while zpty -r -t z chunk; do out+=$chunk; done
+    [[ -e $ZDOTDIR/$1 ]] && return
+    sleep 0.1
+  done
+}
+await ready
 zpty -w -n z "$1"$'\x18'
-for i in {1..100}; do [[ -e .zsh/done ]] && break; sleep 0.1; done
-if [[ -e .zsh/hits ]]; then sort -u .zsh/hits
-else print -u2 "zsh offered nothing; ready and done:" .zsh/(ready|done)(N); zpty -r -t z out && print -u2 -r -- "$out"; fi
+await done
+if [[ -e $ZDOTDIR/hits ]]; then sort -u $ZDOTDIR/hits
+else print -u2 -r -- "zsh offered nothing; ready and done:" $ZDOTDIR/(ready|done)(N) "output: $out"; fi
 zpty -d z
-rm -f .zsh/(hits|ready|done)(N)
+rm -f $ZDOTDIR/(hits|ready|done)(N)
 EOF
   zsh_offers() { zsh -f "$work/offers.zsh" "$1"; }
   cases zsh
