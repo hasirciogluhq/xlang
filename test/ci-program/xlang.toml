@@ -1,0 +1,8 @@
+# The program ci-workflows.yml tests the reusable workflows on. It has a package, so a release fetches one.
+[package]
+name = "ci-program"
+root = "src"
+edition = "2027-q1-merve"
+
+[dependencies]
+"github.com/hasirciogluhq/xl-color" = "v0.2.0"

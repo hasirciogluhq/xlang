@@ -90,7 +90,7 @@ const COMMANDS: [Command; 47] = [
     Command { path: "help", help: "list the commands", kind: Kind.Nothing },
 ]
 
-const FLAGS: [Flag; 28] = [
+const FLAGS: [Flag; 29] = [
     Flag { of: BUILDS, name: "-O2", help: "optimize" },
     Flag { of: BUILDS, name: "-O3", help: "optimize more" },
     Flag { of: BUILDS, name: "-g", help: "debug information" },
@@ -111,6 +111,7 @@ const FLAGS: [Flag; 28] = [
     Flag { of: ",fmt,", name: "--diff", help: "print the changes" },
     Flag { of: ",fmt,", name: "--stdin", help: "standard input to standard output" },
     Flag { of: ",fmt,", name: "--indent", help: "the indent width" },
+    Flag { of: ",new,init,", name: "--ci", help: "add the workflows that test and release" },
     Flag { of: ",install,", name: "--source", help: "the repository to clone" },
     Flag { of: ",install,", name: "--force", help: "build it again" },
     Flag { of: ",install,", name: "--list", help: "show the installed programs" },

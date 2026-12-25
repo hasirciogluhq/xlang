@@ -50,4 +50,5 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `complete/command.xl` | `xl completion`, and `xl __complete`, which its scripts call for the candidates |
 | `complete/table.xl` | what completion offers: the commands, the kinds of their arguments, their flags |
 | `complete/shells.xl` | the scripts for bash, zsh, fish and PowerShell |
+| `new/ci.xl` | `--ci` of both: the GitHub workflows that call `.github/workflows/xl-ci.yml` and `xl-release.yml`, and the release-please files |
 | `self/command.xl` | `xl self-update` |

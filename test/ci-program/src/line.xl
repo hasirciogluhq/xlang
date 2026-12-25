@@ -1,0 +1,8 @@
+from "std" import String, format
+from "github.com/hasirciogluhq/xl-color" import strip, bold
+
+/// The one line the program prints, without its styles: what it prints is compared in CI.
+export fn line(version: str) -> String {
+    local styled = format("{} {}", bold("ci-program"), version)
+    return strip(styled.asStr())
+}

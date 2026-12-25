@@ -1,0 +1,6 @@
+// The version of the program: a release passes `-DappVersion="1.2.3"`, any other build has none.
+#ifdef appVersion
+export define VERSION = appVersion
+#else
+export define VERSION = "0.0.0-dev"
+#endif
