@@ -9,6 +9,7 @@ export enum Kind: i32 {
     Program       // an .xl file, then the program's own arguments (any file)
     Script        // a name of [scripts], then its own arguments (any file)
     Dependency    // the repositories xlang.toml lists
+    Installed     // the programs of `xl install`
     Compiler      // the installed compiler tags
     Library       // the installed stdlib tags
     Layout        // main or lib
@@ -39,7 +40,7 @@ export fn flags() -> []Flag {
 
 define BUILDS = ",run,build,check,test,"
 
-const COMMANDS: [Command; 45] = [
+const COMMANDS: [Command; 47] = [
     Command { path: "run", help: "build and run a program", kind: Kind.Program },
     Command { path: "build", help: "build an executable", kind: Kind.Source },
     Command { path: "check", help: "type-check without writing anything", kind: Kind.Source },
@@ -49,7 +50,7 @@ const COMMANDS: [Command; 45] = [
     Command { path: "watch build", help: "build again", kind: Kind.Source },
     Command { path: "watch check", help: "type-check again", kind: Kind.Source },
     Command { path: "watch test", help: "test again", kind: Kind.Source },
-    Command { path: "task",help: "run a command of [scripts] in xlang.toml", kind: Kind.Script },
+    Command { path: "task", help: "run a command of [scripts] in xlang.toml", kind: Kind.Script },
     Command { path: "env", help: "show the compiler, stdlib and packages of a build", kind: Kind.Source },
     Command { path: "fmt", help: "format the .xl files", kind: Kind.Source },
     Command { path: "new", help: "a new project in a new directory", kind: Kind.Layout },
@@ -63,6 +64,8 @@ const COMMANDS: [Command; 45] = [
     Command { path: "pkg tree", help: "show which package needs which", kind: Kind.Nothing },
     Command { path: "pkg outdated", help: "show the dependencies with a newer release", kind: Kind.Nothing },
     Command { path: "pkg clean", help: "delete the download cache", kind: Kind.Nothing },
+    Command { path: "install", help: "build and install a program from git", kind: Kind.Nothing },
+    Command { path: "uninstall", help: "remove installed programs", kind: Kind.Installed },
     Command { path: "lc", help: "the installed compilers", kind: Kind.Group },
     Command { path: "lc install", help: "install a compiler release", kind: Kind.Nothing },
     Command { path: "lc update", help: "install the newest compiler", kind: Kind.Nothing },
@@ -87,7 +90,7 @@ const COMMANDS: [Command; 45] = [
     Command { path: "help", help: "list the commands", kind: Kind.Nothing },
 ]
 
-const FLAGS: [Flag; 25] = [
+const FLAGS: [Flag; 28] = [
     Flag { of: BUILDS, name: "-O2", help: "optimize" },
     Flag { of: BUILDS, name: "-O3", help: "optimize more" },
     Flag { of: BUILDS, name: "-g", help: "debug information" },
@@ -108,6 +111,9 @@ const FLAGS: [Flag; 25] = [
     Flag { of: ",fmt,", name: "--diff", help: "print the changes" },
     Flag { of: ",fmt,", name: "--stdin", help: "standard input to standard output" },
     Flag { of: ",fmt,", name: "--indent", help: "the indent width" },
+    Flag { of: ",install,", name: "--source", help: "the repository to clone" },
+    Flag { of: ",install,", name: "--force", help: "build it again" },
+    Flag { of: ",install,", name: "--list", help: "show the installed programs" },
     Flag { of: ",sysroot install,", name: "--accept-license", help: "accept Microsoft's licenses" },
     Flag { of: ",sysroot install,", name: "--arch", help: "x64, arm64, x86" },
     Flag { of: ",sysroot install,", name: "--parts", help: "crt, sdk, wdk" },

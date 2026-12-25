@@ -495,6 +495,65 @@ expect "init lib writes the files" 0 "files"
 inside "$work" "$xl" init
 expect "init over a project is E0740" 1 "already has an xlang.toml"
 
+# --- xl install: programs from git ---------------------------------------------------------------------------------------------------
+# tool keeps its main.xl under src/ and needs a; hello has it at its root; b of the tests above is a library.
+mkdir -p "$repos/tool/src" "$repos/hello"
+git -C "$repos/tool" init -q
+printf '[package]\nroot = "src"\n\n[dependencies]\n"example.com/t/a" = { version = "v1.0.0", source = "%s" }\n' "$(native "$repos/a")" >"$repos/tool/xlang.toml"
+tool() { printf 'from "std" import println\nfrom "example.com/t/a" import answer\n@entry fn main() -> i32 {\n    println("tool %s says {}", answer())\n    return 0\n}\n' "$1" >"$repos/tool/src/main.xl"; }
+tool one
+# A committed xlang.local.toml must not choose the compiler of the user who installs.
+printf '[toolchain]\nxlc = "./evil"\n' >"$repos/tool/xlang.local.toml"
+commit "$repos/tool" v1.0.0
+toolSource=$(native "$repos/tool")
+bin="$work/home/bin"
+run "$xl" install --list
+expect "install --list without programs" 0 "no programs are installed"
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install" 0 "is not on PATH"
+run "$bin/tool$EXE"
+expect "the installed program runs" 0 "tool one says 1"
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install of an installed version" 0 "tool v1.0.0 is already installed"
+tool two
+commit "$repos/tool" v1.1.0
+run env PATH="$bin:$PATH" "$xl" install --source "$toolSource" example.com/t/tool
+expect "install updates to the newest tag" 0 "building example.com/t/tool v1.1.0"
+[[ "$out" != *"not on PATH"* ]] && out="found" || out="not found: $out"
+expect "install sees its directory on PATH" 0 "found"
+run "$bin/tool$EXE"
+expect "the updated program runs" 0 "tool two says 1"
+printf 'broken\n' >"$repos/tool/src/main.xl"
+commit "$repos/tool" v1.2.0
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install of a program that does not build is E0793" 1 "E0793"
+run "$bin/tool$EXE"
+expect "a failed install keeps the old program" 0 "tool two says 1"
+run "$xl" install --source "$toolSource" example.com/t/tool@v1.0.0
+run "$xl" install --list
+expect "install of a given tag" 0 "tool v1.0.0 "
+run "$xl" install --source "$toolSource" example.com/other/tool
+expect "another program of the same name is E0740" 1 "already installed from example.com/t/tool"
+run "$xl" install --source "$(native "$repos/b")" example.com/t/b
+expect "install of a library is E0711" 1 "it is a library"
+git -C "$repos/hello" init -q
+printf '[package]\nedition = "%s"\n' "$edition" >"$repos/hello/xlang.toml"
+printf 'from "std" import println\n@entry fn main() -> i32 {\n    println("hello")\n    return 0\n}\n' >"$repos/hello/main.xl"
+commit "$repos/hello" v0.1.0
+run "$xl" install --source "$(native "$repos/hello")" "example.com/t/hello@$(git -C "$repos/hello" rev-parse HEAD)"
+expect "install of a commit" 0 "installed "
+run "$bin/hello$EXE"
+expect "the program of a commit runs" 0 "hello"
+run "$xl" __complete bash 1 uninstall ""
+expect "completion offers the installed programs" 0 "tool"
+run "$xl" uninstall tool example.com/t/hello
+expect "uninstall by name and by repository" 0 "removed "
+out=$(ls -A "$bin"; ls -d "$work/home"/build-* 2>/dev/null || true)
+code=0; [ -z "$out" ] && out="nothing left"
+expect "uninstall and install leave nothing behind" 0 "nothing left"
+run "$xl" uninstall tool
+expect "uninstall of an unknown program is E0740" 1 "E0740"
+
 # --- xl task: the [scripts] of xlang.toml ------------------------------------------------------------------------------------------
 tasks="$work/tasks"
 mkdir -p "$tasks/sub"

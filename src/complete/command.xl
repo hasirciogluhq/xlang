@@ -16,6 +16,7 @@ from "../core/problem" import Done, done, fail, finish
 from "../pkg/manifest" import findManifest, load
 from "../lc/toolchain" import installed
 from "../task/command" import scriptsOf
+from "../program/command" import installedPrograms
 from "../build/command" import takesValue
 from "table" import Command, Flag, Kind, commands, flags
 from "shells" import shellScript
@@ -71,6 +72,7 @@ fn offerArguments(a: *Answer, c: *Command, given: usize) {
         case Kind.Program { a.end = String(given == 0 ? "2 xl" : "2") }
         case Kind.Script { if given == 0 { offerScripts(a) } else { a.end = String("2") } }
         case Kind.Dependency { offerDependencies(a) }
+        case Kind.Installed { for n in installedPrograms() { a.add(n.asStr(), "program") } }
         case Kind.Compiler { for t in installed("xlc") { a.add(t.asStr(), "compiler") } }
         case Kind.Library { for t in installed("std") { a.add(t.asStr(), "stdlib") } }
         case Kind.Layout {

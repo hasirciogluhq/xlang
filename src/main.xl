@@ -13,6 +13,7 @@ from "build/test" import testMain
 from "fmt/command" import fmtMain
 from "task/command" import taskMain
 from "watch/command" import watchMain
+from "program/command" import programMain
 from "new/command" import newMain
 from "sysroot/command" import sysrootMain
 from "self/command" import selfUpdateMain
@@ -56,6 +57,8 @@ fn usage() {
     println("  new <name> [main|lib]             a new project in <name>/ (lib: a library package)")
     println("  init [main|lib]                   a new project in the current directory")
     println("  pkg <command>                     packages: add, install, update, remove, list, tree, outdated, clean")
+    println("  install [flags] <repo[@ref]>...   build a program from git and install it for the user; --list shows them")
+    println("  uninstall <name>...               remove installed programs")
     println("  lc <command>                      the compiler: install, update, list, use, remove, clean")
     println("  std <command>                     the standard library: install, update, list, use, remove, clean")
     println("  sysroot <command>                 Microsoft's libraries for Windows builds: install, list, remove")
@@ -85,6 +88,7 @@ fn usage() {
         return 0
     }
     if cmd.equals("pkg") { return pkgMain(&rest) }
+    if cmd.equals("install") || cmd.equals("uninstall") { return programMain(&rest, cmd.equals("uninstall")) }
     if cmd.equals("lc") { return lcMain(&rest) }
     if cmd.equals("std") { return stdMain(&rest) }
     if cmd.equals("sysroot") { return sysrootMain(&rest) }

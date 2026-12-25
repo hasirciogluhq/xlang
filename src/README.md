@@ -14,7 +14,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 
 | Path | Content |
 | --- | --- |
-| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `watch`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
+| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `watch`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `install`, `uninstall`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
 | `core/problem.xl` | `Problem` (code, message, fix) and the `Done`/`fail`/`finish` helpers every command returns through |
 | `core/host.xl` | OS and CPU names, `$XLANG_HOME`, environment variables, path joining |
 | `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio) and `capture` (collect stdout) |
@@ -30,6 +30,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `pkg/resolve.xl` | minimal version selection over the dependency graph, the `.xlang/cache` layout |
 | `pkg/command.xl` | `xl pkg add|install|update|remove|list|tree|outdated|clean` |
 | `pkg/report.xl` | the reports of `xl pkg tree` and `xl pkg outdated` |
+| `program/command.xl` | `xl install` and `xl uninstall`: programs built from git into `$XLANG_HOME/bin`, recorded in `$XLANG_HOME/programs.lock` |
 | `lc/toolchain.xl` | installed compilers and stdlibs under `$XLANG_HOME`, the active pair, `$XLC`/`$XLANG_STD` |
 | `lc/command.xl` | `xl lc install|update|list|use|remove|clean` (the compiler) |
 | `stdlib/command.xl` | `xl std install|update|list|use|remove|clean` (the standard library) |
