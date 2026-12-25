@@ -49,7 +49,7 @@ export fn takesValue(flag: *String) -> bool {
 /// Splits `args` into flags, the file and, for `run`, the program's arguments: everything after the file or `--`. `check` and
 /// `build` take flags on both sides of the file (`xl build app.xl -o app`) and pass any other argument to xlc as an input to link
 /// (`xl build app.xl vendor/libz.a`).
-fn requestOf(args: *Vec<String>, run: bool) -> Result<Request, Problem> {
+export fn requestOf(args: *Vec<String>, run: bool) -> Result<Request, Problem> {
     local r = Request()
     local at: usize = 0
     while at < args.length() {
@@ -78,7 +78,7 @@ fn requestOf(args: *Vec<String>, run: bool) -> Result<Request, Problem> {
 }
 
 /// The program root: the named file, or `main.xl` of the project root, of its `[package] root` or of the current directory.
-fn rootFile(r: *Request) -> Result<String, Problem> {
+export fn rootFile(r: *Request) -> Result<String, Problem> {
     if r.file.length() > 0 {
         if !files.exists(&r.file) { return fail<String>("E0711", format("{} does not exist", &r.file), String("check the path")) }
         return Result.Ok(r.file.clone())
@@ -141,7 +141,7 @@ fn needsSysroot(flags: *Vec<String>) -> bool {
 }
 
 /// Runs xlc; its own diagnostics are the output, so a failed compile is only its exit status.
-fn compile(l: *Line) -> Result<i32, Problem> {
+export fn compile(l: *Line) -> Result<i32, Problem> {
     if variable("XL_VERBOSE").length() > 0 {
         local text = l.text()
         println("xl: {}", &text)
@@ -157,15 +157,20 @@ fn checkOrBuild(args: *Vec<String>, check: bool) -> Result<i32, Problem> {
     return compile(&l)
 }
 
-/// A fresh private directory `xl-<kind>-<pid>` in `$TMPDIR` (`%TEMP%` on Windows) for the executables of `xl run` and `xl test`;
-/// the caller removes it when it is done.
-export fn scratchDir(kind: str) -> Result<String, Problem> {
+/// `$TMPDIR`, or `/tmp` (`%TEMP%` on Windows).
+export fn tempDir() -> String {
     #if os == "windows"
-    local tmp = variable("TEMP")
+    return variable("TEMP")
     #else
     local tmp = variable("TMPDIR")
-    if tmp.length() == 0 { tmp = String("/tmp") }
+    return tmp.length() > 0 ? tmp : String("/tmp")
     #endif
+}
+
+/// A fresh private directory `xl-<kind>-<pid>` in the temporary directory for the executables of `xl run`, `xl watch` and `xl test`;
+/// the caller removes it when it is done.
+export fn scratchDir(kind: str) -> Result<String, Problem> {
+    local tmp = tempDir()
     local leaf = format("xl-{}-{}", kind, processId())
     local dir = joinS(&tmp, &leaf)
     files.removeAll(&dir)

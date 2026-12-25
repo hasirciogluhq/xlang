@@ -529,6 +529,56 @@ printf '[scripts]\nbroken = 5\n' >"$tasks/xlang.toml"
 inside "$tasks" "$xl" task
 expect "a script that is no string is E0740" 1 "xlang.toml:2"
 
+# --- xl watch: rebuild and restart on a change --------------------------------------------------------------------------------------
+watched="$work/watched"
+mkdir -p "$watched/src" "$watched/build"
+printf '[package]\nroot = "src"\n' >"$watched/xlang.toml"
+# answer <n> <statement>: a program that says <n> and then runs <statement>.
+answer() {
+  printf 'from "std" import println\nfrom "std/sys" import sysPollIn\nfrom "part" import part\n@entry fn main() -> i32 {\n    println("answer {}", part())\n    %s\n}\n' "$2" >"$watched/src/main.xl"
+  printf 'export fn part() -> i32 { return %s }\n' "$1" >"$watched/src/part.xl"
+}
+# until_log <name> <text>: waits until the watch wrote <text>.
+until_log() {
+  out="" code=1
+  for _ in $(seq 200); do
+    out=$(cat "$work/watch.log")
+    if [[ "$out" == *"$2"* ]]; then code=0; break; fi
+    kill -0 "$watcher" 2>/dev/null || break
+    sleep 0.1
+  done
+  expect "$1" 0 "$2"
+}
+# The first program waits 60 seconds: only a watch that stops it gets to the next one.
+answer 1 $'sysPollIn(nil, 0, 60000)\n    return 0'
+(cd "$watched" && exec "$xl" watch >"$work/watch.log" 2>&1) &
+watcher=$!
+until_log "watch runs the program" "answer 1"
+printf 'export fn part() -> i32 { return 2 }\n' >"$watched/src/part.xl"
+until_log "watch restarts a running program when a module changes" "answer 2"
+printf 'export fn part() -> i32 { return missing }\n' >"$watched/src/part.xl"
+until_log "watch goes on after a failed build" "run failed; waiting for a change"
+answer 3 'return 3'
+until_log "watch builds again after a failed build" "answer 3"
+until_log "watch reports how the program ended" "ended with status 3"
+before=$(wc -l <"$work/watch.log")
+printf 'ignored\n' >"$watched/build/other.xl"
+printf 'ignored\n' >"$watched/src/notes.txt"
+sleep 1
+[ "$(wc -l <"$work/watch.log")" = "$before" ] && out="quiet" || out="ran again"
+code=0; expect "watch ignores build/ and other files" 0 "quiet"
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+(cd "$watched" && exec "$xl" watch check >"$work/watch.log" 2>&1) &
+watcher=$!
+until_log "watch check" "check done; waiting for a change"
+rm "$watched/src/part.xl"
+until_log "watch notices a removed file" "check failed; waiting for a change"
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+inside "$watched" "$xl" watch nothing.xl
+expect "watch of a missing file is E0711" 1 "E0711"
+
 # --- xl completion: the commands on offer are those of `xl help`, the scripts work in the installed shells -------------------------
 run "$xl" help
 listed=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^  \([a-z-]*\) .*/\1/p' | LC_ALL=C sort | tr '\n' ' ')

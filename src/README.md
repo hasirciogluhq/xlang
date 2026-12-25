@@ -14,7 +14,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 
 | Path | Content |
 | --- | --- |
-| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
+| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `watch`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
 | `core/problem.xl` | `Problem` (code, message, fix) and the `Done`/`fail`/`finish` helpers every command returns through |
 | `core/host.xl` | OS and CPU names, `$XLANG_HOME`, environment variables, path joining |
 | `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio) and `capture` (collect stdout) |
@@ -42,6 +42,8 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `fmt/format.xl` | the formatter's engine: the indent of each line (blocks, lines that go on with a statement, `#if` branches), the columns of comments, blank lines |
 | `fmt/line.xl` | one source line for the engine: the spacing within the code, the comment, the brackets |
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
+| `watch/command.xl` | `xl watch`: `run`, `build`, `check` or `test` again whenever a source changes |
+| `watch/files.xl` | which files are watched, and noticing that one changed |
 | `task/command.xl` | `xl task`: the `[scripts]` table of xlang.toml, run by the system's shell |
 | `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
 | `complete/command.xl` | `xl completion`, and `xl __complete`, which its scripts call for the candidates |
