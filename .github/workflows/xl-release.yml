@@ -1,0 +1,278 @@
+name: xl-release
+
+# A reusable workflow that releases an xlang project with release-please (https://github.com/googleapis/release-please). A project
+# calls it on every push to its main branch with a file of a few lines, which `xl new --ci` writes (xlang-docs/compiler/ci.md):
+#
+#   permissions: { contents: write, pull-requests: write, issues: write }
+#   jobs:
+#     release:
+#       uses: hasirciogluhq/xlang/.github/workflows/xl-release.yml@ci-v0
+#       with:
+#         entry: src/main.xl
+#
+# release-please keeps one release pull request open; merging it tags the commit and creates the GitHub release. What follows
+# depends on `entry`:
+#
+# - A library has no `entry` and is done: `xl pkg install` takes it from the tag.
+# - A program is tested on the tag (xl-ci.yml), built for every target and uploaded as <name>_<version>_<os>_<arch>.tar.gz (.zip for
+#   Windows) with checksums.txt. Its release-please-config.json sets "draft" and "force-tag-creation", so the release stays a draft,
+#   which nobody but the maintainers sees, until every file is in place.
+#
+# xlc writes and links the executables of every target on any host, so one Linux runner builds them all. The builds take no object
+# cache: a whole build is a matter of seconds, and one from cached objects keeps every function of its modules, used or not
+# (xlc docs/build-action.md). The toolchain and the packages are cached.
+#
+# A run that failed after the release was created is continued with "Re-run failed jobs", or with `tag`.
+
+on:
+  workflow_call:
+    inputs:
+      entry:
+        description: "The program root, e.g. src/main.xl; empty for a library"
+        type: string
+        default: ""
+      name:
+        description: "The name of the executable and of the archives (empty: the repository's name)"
+        type: string
+        default: ""
+      # macos-off: darwin-arm64 and darwin-amd64 are not in the default for now; a project that adds them gets them, no macOS runner
+      # is needed.
+      targets:
+        description: "Space-separated: linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64"
+        type: string
+        default: "linux-amd64 linux-arm64 windows-amd64"
+      flags:
+        description: "Flags of `xl build`, one argument per line; {version} stands for the version without its v"
+        type: string
+        default: "-O2"
+      files:
+        description: "Files to put next to the executable, one per line (empty: README.md and LICENSE, those that exist)"
+        type: string
+        default: ""
+      working-directory:
+        description: "The directory of the project (the one holding xlang.toml); entry and files are relative to it"
+        type: string
+        default: "."
+      test:
+        description: "The commands that must pass on the tag before a program is built (xl-ci.yml, run)"
+        type: string
+        default: xl test
+      runners:
+        description: "The runners of the tests, as a JSON array"
+        type: string
+        default: '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]'
+      branch:
+        description: "The branch releases are made from (empty: the one the run is for)"
+        type: string
+        default: ""
+      tag:
+        description: "An existing release tag to build and upload again; release-please does not run"
+        type: string
+        default: ""
+      dry-run:
+        description: "Test, build and package the commit of the run as version 0.0.0-dry-run; no release is made or changed"
+        type: boolean
+        default: false
+      xl-version:
+        description: "xl release tag (empty: the newest)"
+        type: string
+        default: ""
+      xlc-version:
+        description: "Compiler release tag (empty: the newest)"
+        type: string
+        default: ""
+      std-version:
+        description: "Stdlib release tag (empty: the newest)"
+        type: string
+        default: ""
+    outputs:
+      tag:
+        description: "The tag that was released; empty when the run made no release"
+        value: ${{ jobs.release-please.outputs.tag }}
+
+# release-please and publish take the permissions of the caller: a called workflow that asks for more than it was given does not
+# start at all, which would keep a dry run from working with a read-only token.
+jobs:
+  release-please:
+    if: ${{ !inputs.dry-run && inputs.tag == '' }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: xl-release-please
+      cancel-in-progress: false
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # The repository setting "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General) must be on.
+      - id: release
+        uses: googleapis/release-please-action@v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: ${{ inputs.branch || github.ref_name }}
+
+  # `!cancelled()` here and below: without a status function a job is skipped as soon as any job before it was, and release-please
+  # is skipped for `tag` and `dry-run`.
+  version:
+    needs: release-please
+    if: >-
+      ${{ !cancelled() && inputs.entry != '' &&
+      (inputs.dry-run || inputs.tag != '' || needs.release-please.outputs.created == 'true') }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = true ]; then
+            echo "version=0.0.0-dry-run" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::\`$TAG\` is not a version tag such as v1.2.3"; exit 1; }
+          echo "tag=$TAG" >>"$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/xl-ci.yml
+    with:
+      run: ${{ inputs.test }}
+      runners: ${{ inputs.runners }}
+      working-directory: ${{ inputs.working-directory }}
+      ref: ${{ needs.version.outputs.tag }}
+      xl-version: ${{ inputs.xl-version }}
+      xlc-version: ${{ inputs.xlc-version }}
+      std-version: ${{ inputs.std-version }}
+
+  build:
+    needs: [version, test]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.test.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - id: toolchain
+        uses: hasirciogluhq/xlang/.github/actions/toolchain@development
+        with:
+          xl-version: ${{ inputs.xl-version }}
+          xlc-version: ${{ inputs.xlc-version }}
+          std-version: ${{ inputs.std-version }}
+      - name: Package cache
+        if: hashFiles(format('{0}/xlang.lock', inputs.working-directory)) != ''
+        uses: actions/cache@v6
+        with:
+          path: ${{ inputs.working-directory }}/.xlang/cache
+          key: xl-packages-${{ runner.os }}-${{ hashFiles(format('{0}/xlang.lock', inputs.working-directory)) }}
+      - name: Packages
+        run: if [ -f xlang.toml ]; then xl pkg install; fi
+      - name: Build and package
+        env:
+          XLC: ${{ steps.toolchain.outputs.xlc-bin }}
+          XLANG_STD: ${{ steps.toolchain.outputs.std }}
+          ENTRY: ${{ inputs.entry }}
+          NAME: ${{ inputs.name || github.event.repository.name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGETS: ${{ inputs.targets }}
+          FLAGS: ${{ inputs.flags }}
+          FILES: ${{ inputs.files }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+
+          flags=()
+          while IFS= read -r line; do
+            [ -n "$line" ] && flags+=("${line//\{version\}/$VERSION}")
+          done <<<"$FLAGS"
+
+          files=()
+          if [ -n "$FILES" ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              [ -e "$line" ] || { echo "::error::files: \`$line\` does not exist"; exit 1; }
+              files+=("$line")
+            done <<<"$FILES"
+          else
+            for f in README.md LICENSE; do [ -f "$f" ] && files+=("$f"); done
+          fi
+
+          echo "| Archive | Executable |" >>"$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >>"$GITHUB_STEP_SUMMARY"
+          for target in $TARGETS; do
+            exe="$NAME"
+            case "$target" in
+              linux-amd64) triple=x86_64-linux ;;
+              linux-arm64) triple=aarch64-linux ;;
+              windows-amd64) triple=x86_64-pc-windows-msvc exe="$NAME.exe" ;;
+              windows-arm64) triple=aarch64-pc-windows-msvc exe="$NAME.exe" ;;
+              darwin-amd64) triple=x86_64-apple-darwin ;;
+              darwin-arm64) triple=aarch64-apple-darwin ;;
+              *) echo "::error::targets: \`$target\` is not a target this workflow knows"; exit 1 ;;
+            esac
+            stage="$RUNNER_TEMP/stage/$target"
+            mkdir -p "$stage"
+            echo "::group::$target"
+            xl build "$ENTRY" --target "$triple" ${flags[@]+"${flags[@]}"} -o "$stage/$exe"
+            echo "::endgroup::"
+            size=$(stat -c %s "$stage/$exe")
+            [ ${#files[@]} -eq 0 ] || cp -R "${files[@]}" "$stage/"
+            base="${NAME}_${VERSION}_${target/-/_}"
+            if [ "${target%%-*}" = windows ]; then
+              base="$base.zip"
+              (cd "$stage" && zip -qr "$dist/$base" .)
+            else
+              base="$base.tar.gz"
+              (cd "$stage" && tar --owner=0 --group=0 --sort=name -czf "$dist/$base" -- *)
+            fi
+            echo "| \`$base\` | $size bytes |" >>"$GITHUB_STEP_SUMMARY"
+          done
+          cd "$dist"
+          sha256sum -- * >"$RUNNER_TEMP/checksums.txt"
+          mv "$RUNNER_TEMP/checksums.txt" .
+          cat checksums.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xl-release
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: ${{ !cancelled() && !inputs.dry-run && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: xl-release
+          path: dist
+      # The draft becomes public only now, with every file in place.
+      - name: Upload and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/* --clobber
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --draft=false
+          fi
+          gh release view "$TAG" --json url --jq .url >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,98 @@
+name: ci-workflows
+
+# Tests the two reusable workflows other projects call, xl-ci.yml and xl-release.yml, on the program in test/ci-program: its tests on
+# every runner, then a dry run of a release (everything but release-please and the upload), whose archives are checked, unpacked and
+# run on the OS and CPU they are for. When that passes on development, the tag projects name, `ci-v0`, moves to the commit.
+#
+# The `ci-` prefix keeps the tag apart from the releases of xl: `v*` starts release.yml.
+
+on:
+  push:
+    branches: [development]
+    paths:
+      - ".github/workflows/ci-workflows.yml"
+      - ".github/workflows/xl-ci.yml"
+      - ".github/workflows/xl-release.yml"
+      - ".github/actions/toolchain/**"
+      - ".github/scripts/toolchain.sh"
+      - "test/ci-program/**"
+  pull_request:
+    paths:
+      - ".github/workflows/ci-workflows.yml"
+      - ".github/workflows/xl-ci.yml"
+      - ".github/workflows/xl-release.yml"
+      - ".github/actions/toolchain/**"
+      - ".github/scripts/toolchain.sh"
+      - "test/ci-program/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-workflows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    uses: ./.github/workflows/xl-release.yml
+    with:
+      dry-run: true
+      entry: src/main.xl
+      name: ci-program
+      working-directory: test/ci-program
+      # macos-off: the archives for macOS are built, since that needs no macOS runner, but nothing runs them.
+      targets: linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64
+      flags: |
+        -O2
+        -DappVersion="{version}"
+
+  archives:
+    name: archive (${{ matrix.target }})
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+          - { runner: windows-2025, target: windows_amd64 }
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: xl-release
+          path: dist
+      - name: Check, unpack and run
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c checksums.txt && [ "$(wc -l <checksums.txt)" -eq 6 ])
+          mkdir out
+          base="ci-program_0.0.0-dry-run_$TARGET"
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -y -oout "dist/$base.zip" >/dev/null; else tar -xzf "dist/$base.tar.gz" -C out; fi
+          ls -l out
+          [ -f out/README.md ]
+          [ "$(./out/ci-program | tr -d '\r')" = "ci-program 0.0.0-dry-run" ]
+
+  tag:
+    name: Move ci-v0
+    needs: [release, archives]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ci-v0
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
