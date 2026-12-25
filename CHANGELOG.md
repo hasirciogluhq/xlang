@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0-rc.12](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.11...v1.0.0-rc.12) (2026-12-25)
+
+
+### Features
+
+* **ci:** reusable workflows that test and release an xlang project ([ed02795](https://github.com/hasirciogluhq/xlang/commit/ed02795e4036d3891a325d63dd4f4b01e774a2f4))
+* **new:** xl new --ci writes the workflows that test and release the project ([3408fe4](https://github.com/hasirciogluhq/xlang/commit/3408fe4d718deac9e960dee8a85c3ebdf706c874))
+
+
+### Bug Fixes
+
+* **fmt:** leave code in the usual style alone ([eca7a64](https://github.com/hasirciogluhq/xlang/commit/eca7a6460a6d4fb0b36d535180b51f7ae0cf2989))
+
 ## [1.0.0-rc.11](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.10...v1.0.0-rc.11) (2026-12-24)
 
 
