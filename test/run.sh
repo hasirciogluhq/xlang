@@ -504,6 +504,10 @@ expect "new lib writes a library" 0 "created library project"
 expect "new lib writes src/lib.xl and src/index.xl" 0 "files"
 inside "$work/mylib" "$xl" check src/lib.xl
 expect "check a new library" 0 ""
+inside "$work/fresh" "$xl" test
+expect "a new program starts with an inline test" 0 "1 passed (1 inline tests, 0 files"
+inside "$work/mylib" "$xl" test
+expect "a new library starts with an inline test" 0 "1 passed (1 inline tests, 0 files"
 inside "$work" "$xl" init lib
 expect "init lib in the current directory" 0 "created library project"
 [ -f "$work/src/lib.xl" ] && [ -f "$work/src/index.xl" ] && out="files" || out="missing files"
