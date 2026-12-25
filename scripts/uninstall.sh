@@ -110,7 +110,8 @@ done
 # The toolchain of `xl lc` (src/lc/toolchain.xl) and the programs of `xl install` (src/program/command.xl).
 for h in "$xhome" "$HOME/.xlang"; do
   [ -d "$h" ] || continue
-  installed=$(cd "$h" && ls -d xlc/* std/* sysroot/* bin/* 2>/dev/null | paste -sd ' ' -)
+  # ls fails for each kind that is not there, which pipefail would turn into the end of the script.
+  installed=$(cd "$h" && { ls -d xlc/* std/* sysroot/* bin/* 2>/dev/null || true; } | paste -sd ' ' -)
   add dir "$h" "$h  ${dim}($(size "$h"); ${installed:-no releases})${reset}"
 done
 

@@ -566,6 +566,11 @@ run "$bin/hello$EXE"
 expect "the program of a commit runs" 0 "hello"
 run "$xl" __complete bash 1 uninstall ""
 expect "completion offers the installed programs" 0 "tool"
+if [ "$windows" = 0 ]; then
+  mkdir -p "$work/nobody"
+  run env HOME="$work/nobody" PATH=/usr/bin:/bin "$root/scripts/uninstall.sh" --list
+  expect "uninstall.sh lists the installed programs" 0 "bin/hello bin/tool"
+fi
 run "$xl" uninstall tool example.com/t/hello
 expect "uninstall by name and by repository" 0 "removed "
 out=$(ls -A "$bin"; ls -d "$work/home"/build-* 2>/dev/null || true)
