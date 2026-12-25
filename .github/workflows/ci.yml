@@ -113,6 +113,7 @@ jobs:
           XLANG_STD: ${{ steps.toolchain.outputs.std }}
         run: xl build main.xl -o "../xl$([ "$RUNNER_OS" = Windows ] && echo .exe || true)"
       - name: test/run.sh
+        timeout-minutes: 15      # a test that hangs must not hold a runner for six hours
         env:
           STD: ${{ steps.toolchain.outputs.std }}
         run: test/run.sh ./xl "$(command -v xlc)" "$STD"

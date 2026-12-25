@@ -76,8 +76,11 @@ xl build app.xl -O2 -o app            # executable; --emit=obj|header|static|sha
 xl build app.xl --target aarch64-apple-darwin
 xl check app.xl                       # type-check only
 xl test -q net/ -x slow               # build and run the *.test.xl files, several at a time
+xl watch                              # run again whenever a source changes; also watch build, check, test
+xl task serve                         # a command of the [scripts] table of xlang.toml
 xl env app.xl                         # the compiler, stdlib and package roots a build uses
-xl pkg install github.com/user/repo   # add a package; also add, update, remove, list, clean
+xl pkg install github.com/user/repo   # add a package; also add, update, remove, list, tree, outdated, clean
+xl install github.com/user/tool       # build a program from git and install it for the user
 xl lc update                          # the newest compiler
 xl std update                         # the newest stdlib
 xl self-update                        # the newest xl

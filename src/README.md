@@ -14,20 +14,23 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 
 | Path | Content |
 | --- | --- |
-| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `env`, `fmt`, `new`, `init`, `pkg`, `lc`, `std`, `sysroot`, `self-update`, `version`, `help` |
+| `main.xl` | entry point: dispatches `run`, `build`, `check`, `test`, `watch`, `task`, `env`, `fmt`, `new`, `init`, `pkg`, `install`, `uninstall`, `lc`, `std`, `sysroot`, `completion`, `self-update`, `version`, `help` |
 | `core/problem.xl` | `Problem` (code, message, fix) and the `Done`/`fail`/`finish` helpers every command returns through |
 | `core/host.xl` | OS and CPU names, `$XLANG_HOME`, environment variables, path joining |
 | `core/proc.xl` | `Line`: a child process command line; `call` (inherit stdio) and `capture` (collect stdout) |
 | `core/git.xl` | `git ls-remote` (tags, branch heads), `git clone` of a tag and a shallow fetch of one commit |
 | `core/tag.xl` | release tags and version specs (`latest`, `v3`, `v3.4`, `v3.4.1`) and choosing among a repository's tags |
 | `core/scan.xl` | the TOML subset xl reads: keys, strings, inline tables, one-line string arrays |
+| `core/suggest.xl` | "did you mean": the known name closest to a mistyped one |
 | `core/store.xl` | atomic file writes (temporary file, then rename) |
 | `core/release.xl` | GitHub release assets (or `$XLANG_MIRROR`), `checksums.txt` verification, `.tar.gz`/`.zip` unpacking |
 | `core/version.xl` | `VERSION` from `-DxlVersion` |
 | `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root` and `edition`, edited line by line so comments and other tables survive |
 | `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository |
 | `pkg/resolve.xl` | minimal version selection over the dependency graph, the `.xlang/cache` layout |
-| `pkg/command.xl` | `xl pkg add|install|update|remove|list|clean` |
+| `pkg/command.xl` | `xl pkg add|install|update|remove|list|tree|outdated|clean` |
+| `pkg/report.xl` | the reports of `xl pkg tree` and `xl pkg outdated` |
+| `program/command.xl` | `xl install` and `xl uninstall`: programs built from git into `$XLANG_HOME/bin`, recorded in `$XLANG_HOME/programs.lock` |
 | `lc/toolchain.xl` | installed compilers and stdlibs under `$XLANG_HOME`, the active pair, `$XLC`/`$XLANG_STD` |
 | `lc/command.xl` | `xl lc install|update|list|use|remove|clean` (the compiler) |
 | `stdlib/command.xl` | `xl std install|update|list|use|remove|clean` (the standard library) |
@@ -40,6 +43,12 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `fmt/format.xl` | the formatter's engine: the indent of each line (blocks, lines that go on with a statement, `#if` branches), the columns of comments, blank lines |
 | `fmt/line.xl` | one source line for the engine: the spacing within the code, the comment, the brackets |
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
+| `watch/command.xl` | `xl watch`: `run`, `build`, `check` or `test` again whenever a source changes |
+| `watch/files.xl` | which files are watched, and noticing that one changed |
+| `task/command.xl` | `xl task`: the `[scripts]` table of xlang.toml, run by the system's shell |
 | `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
+| `complete/command.xl` | `xl completion`, and `xl __complete`, which its scripts call for the candidates |
+| `complete/table.xl` | what completion offers: the commands, the kinds of their arguments, their flags |
+| `complete/shells.xl` | the scripts for bash, zsh, fish and PowerShell |
 | `new/ci.xl` | `--ci` of both: the GitHub workflows that call `.github/workflows/xl-ci.yml` and `xl-release.yml`, and the release-please files |
 | `self/command.xl` | `xl self-update` |

@@ -1,0 +1,206 @@
+// `xl task`: the project's own commands, from the `[scripts]` table of xlang.toml (xlang-docs/compiler/cli.md "Tasks").
+//
+//   xl task                     the scripts and their command lines
+//   xl task <name> [args...]    run one; the arguments are added to its command line
+//
+//     [scripts]
+//     serve = "xl run src/main.xl --port 8080"
+//     release = 'xl test && xl build -O2 -o "dist/app"'
+//
+// A script is one command line of the system's shell, run in the project root (the directory of xlang.toml): `/bin/sh -c` on Linux
+// and macOS (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html), `cmd.exe /c` on Windows. Its exit status becomes xl's.
+from "std" import String, Vec, Option, Result, println, eprintln, format, split, fsReadAllString, files
+from "../core/problem" import Problem, fail
+from "../core/host" import parent, variable
+from "../core/proc" import Line, call
+from "../core/scan" import Scan
+from "../core/suggest" import nearest
+from "../pkg/manifest" import findManifest
+from "../build/command" import exitOf
+
+export class Script {
+    name: String
+    command: String
+}
+
+/// The entries of `[scripts]` in the manifest `file`, in file order.
+export fn scriptsOf(file: *String) -> Result<Vec<Script>, Problem> {
+    local out: Vec<Script> = Vec<Script>()
+    local text = fsReadAllString(file.cstr())
+    local inside = false
+    for line, i in split(text.asStr(), "\n") {
+        local s = Scan(line)
+        if s.end() { continue }
+        if s.peek() == b'[' {
+            inside = s.isTable("scripts")
+            continue
+        }
+        if !inside { continue }
+        local script = Script()
+        switch s.key() {
+            case Option.Some(k) { script.name = k.clone() }
+            case Option.None { return bad(file, i, "has no name") }
+        }
+        if !s.eat(b'=') { return bad(file, i, "has no `=`") }
+        switch s.string() {
+            case Option.Some(v) { script.command = v.clone() }
+            case Option.None { return bad(file, i, "needs a command line in quotes on one line") }
+        }
+        if !s.end() { return bad(file, i, "has text after the command line") }
+        for o in out { if o.name.equals(&script.name) { return bad(file, i, "names a script a second time") } }
+        out.push(script)
+    }
+    return Result.Ok(out)
+}
+
+fn bad(file: *String, line: usize, what: str) -> Result<Vec<Script>, Problem> {
+    return fail<Vec<Script>>("E0740", format("{}:{}: this line of [scripts] {}", file, line + 1, what), String("write it as name = \"command\""))
+}
+
+#if os == "windows"
+
+/// `command` with each `%NAME%` of a set variable replaced; any other `%` stays, as at the prompt of cmd.exe.
+fn expanded(command: *String) -> String {
+    local out = String()
+    local pieces = split(command.asStr(), "%")
+    local at: usize = 0
+    while at < pieces.length() {
+        out.append(pieces.get(at))
+        at++
+        if at == pieces.length() { break }
+        local name = pieces.get(at)
+        local value = at + 1 < pieces.length() && name.length() > 0 ? variable(name.asStr()) : String()
+        if value.length() > 0 {
+            out.append(&value)
+            at++
+        } else {
+            out.push(b'%')
+        }
+    }
+    return out
+}
+
+/// `a` as one argument for cmd.exe and for the C runtime of the program it starts: in double quotes, a quote doubled, and the
+/// backslashes before the closing quote doubled
+/// (https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments).
+fn quoted(a: *String) -> String {
+    local out = String("\"")
+    local slashes: usize = 0
+    for c in a.asStr() {
+        slashes = c == b'\\' ? slashes + 1 : 0
+        if c == b'"' { out.push(b'"') }
+        out.push(c)
+    }
+    for i in 0..slashes { out.push(b'\\') }
+    out.push(b'"')
+    return out
+}
+
+/// cmd.exe reads its command line with rules of its own, which the quoting of a child's arguments does not fit. So the script
+/// travels in a variable, and the command line is only its name: cmd.exe puts the text in place before it looks for operators and
+/// quotes. It does that once, so the variables the script itself names are replaced here. `/d` skips the AutoRun commands of the
+/// registry (https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd).
+fn shellLine(command: *String, args: *Vec<String>) -> Line {
+    local text = expanded(command)
+    for a in args {
+        text.push(b' ')
+        text.append(plain(a) ? a.clone() : quoted(a))
+    }
+    local l = Line("cmd.exe")
+    l.add("/d").add("/c").add("%XL_TASK%")
+    l.env("XL_TASK", &text)
+    return l
+}
+
+#else
+
+/// `a` as one word of the shell: in single quotes, where only a single quote is special.
+fn quoted(a: *String) -> String {
+    local out = String("'")
+    out.append(a.replaceAll("'", "'\\''"))
+    out.push(b'\'')
+    return out
+}
+
+fn shellLine(command: *String, args: *Vec<String>) -> Line {
+    local text = command.clone()
+    for a in args {
+        text.push(b' ')
+        text.append(plain(a) ? a.clone() : quoted(a))
+    }
+    local l = Line("/bin/sh")
+    l.add("-c").addS(&text)
+    return l
+}
+
+#endif
+
+/// True when no shell gives a character of `a` a meaning.
+fn plain(a: *String) -> bool {
+    for c in a.asStr() {
+        local word = (c >= b'0' && c <= b'9') || (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z')
+        if !word && !String("-_./:@+").contains(String(1, c).asStr()) { return false }
+    }
+    return a.length() > 0
+}
+
+fn list(scripts: *Vec<Script>) {
+    local width: usize = 0
+    for s in scripts { if s.name.length() > width { width = s.name.length() } }
+    for s in scripts {
+        local gap = String(" ").repeat(width - s.name.length())
+        println("  {}{}  {}", &s.name, &gap, &s.command)
+    }
+}
+
+fn task(args: *Vec<String>) -> Result<i32, Problem> {
+    local cwd = files.currentDir()
+    local file = String()
+    switch findManifest(&cwd) {
+        case Option.Some(m) { file = m.clone() }
+        case Option.None { return fail<i32>("E0740", String("no xlang.toml in this directory or above"), String("`xl task` runs the [scripts] of a project; `xl init` starts one")) }
+    }
+    local scripts = scriptsOf(&file)?
+    if args.isEmpty() {
+        if scripts.isEmpty() { println("{} has no [scripts]; add one as name = \"command\"", &file) }
+        list(&scripts)
+        return Result.Ok(0)
+    }
+    local name = args.get(0)
+    if name.startsWith("-") { return fail<i32>("E0740", format("unknown flag `{}`", name), String("xl task [name] [arguments...]")) }
+    local rest: Vec<String> = Vec<String>()
+    for a, i in args { if i > 0 { rest.push(a.clone()) } }
+    for s in scripts {
+        if !s.name.equals(name) { continue }
+        local l = shellLine(&s.command, &rest)
+        l.dir = parent(&file)
+        // stderr: the script's own output stays clean for a pipe.
+        eprintln("$ {}", &s.command)
+        local code = call(&l, "E0740")?
+        return Result.Ok(code < 0 ? 1 : code)
+    }
+    local names: Vec<String> = Vec<String>()
+    for s in scripts { names.push(s.name.clone()) }
+    local close = nearest(name, &names)
+    return fail<i32>("E0740", format("[scripts] has no `{}`", name), close.length() > 0 ? format("did you mean `{}`?", &close) : String("`xl task` lists the scripts"))
+}
+
+fn taskUsage() {
+    println("usage: xl task [name] [arguments...]")
+    println("")
+    println("Runs a command of the project from the [scripts] table of xlang.toml, in the project root; the arguments are added")
+    println("to its command line and its exit status becomes xl's. Without a name, the scripts are listed.")
+    println("")
+    println("  [scripts]")
+    println("  serve = \"xl run src/main.xl --port 8080\"")
+    println("  release = \"xl test && xl build -O2 -o app\"")
+}
+
+/// `xl task ...`; `args` starts after `task`.
+export fn taskMain(args: *Vec<String>) -> i32 {
+    if !args.isEmpty() && (args.get(0).equals("--help") || args.get(0).equals("-h")) {
+        taskUsage()
+        return 0
+    }
+    return exitOf(task(args))
+}

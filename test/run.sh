@@ -280,8 +280,28 @@ expect "pkg list" 0 "example.com/t/a"
 in_app env
 expect "env maps packages" 0 "example.com/t/b"
 
+in_app pkg tree
+expect "pkg tree" 0 "└── example.com/t/b v0.1.0
+    └── example.com/t/a v1.0.0"
+in_app pkg outdated
+expect "pkg outdated with nothing newer" 0 "up to date"
+
 # the project's own requirement of a v1.1.0 wins over b's v1.0.0: the project chooses.
-printf '"example.com/t/a" = { version = "v1.1.0", source = "%s" }\n' "$(native "$repos/a")" >>"$app/xlang.toml"
+printf '"example.com/t/a" = { version = "v1.0.0", source = "%s" }\n' "$(native "$repos/a")" >>"$app/xlang.toml"
+in_app pkg tree
+expect "pkg tree shows a package twice" 0 "├── example.com/t/b v0.1.0"
+in_app pkg install
+in_app pkg outdated
+expect "pkg outdated" 0 "example.com/t/a  v1.0.0   v1.1.0"
+in_app pkg update example.com/t/a
+expect "pkg update of one package" 0 "v1.0.0 -> v1.1.0"
+grep -q '"example.com/t/a" = { version = "v1.1.0", source = ' "$app/xlang.toml" && out="kept" || out="lost"
+expect "pkg update keeps the source" 0 "kept"
+in_app pkg tree
+expect "pkg tree says what a package asked for" 0 "example.com/t/a v1.1.0 (asks for v1.0.0)"
+rm -rf "$app/xlang.lock"
+in_app pkg tree
+expect "pkg tree without a lock is E0741" 1 "[not installed]"
 in_app pkg install
 expect "pkg install after a raise" 0 ""
 in_app run
@@ -494,6 +514,185 @@ inside "$work/mylib" "$xl" init --ci
 expect "init --ci adds the files to a library" 0 "releases of a library"
 inside "$work/fresh" "$xl" init --ci
 expect "init --ci overwrites nothing" 1 "already exists"
+
+# --- xl install: programs from git ---------------------------------------------------------------------------------------------------
+# tool keeps its main.xl under src/ and needs a; hello has it at its root; b of the tests above is a library.
+mkdir -p "$repos/tool/src" "$repos/hello"
+git -C "$repos/tool" init -q
+printf '[package]\nroot = "src"\n\n[dependencies]\n"example.com/t/a" = { version = "v1.0.0", source = "%s" }\n' "$(native "$repos/a")" >"$repos/tool/xlang.toml"
+tool() { printf 'from "std" import println\nfrom "example.com/t/a" import answer\n@entry fn main() -> i32 {\n    println("tool %s says {}", answer())\n    return 0\n}\n' "$1" >"$repos/tool/src/main.xl"; }
+tool one
+# A committed xlang.local.toml must not choose the compiler of the user who installs.
+printf '[toolchain]\nxlc = "./evil"\n' >"$repos/tool/xlang.local.toml"
+commit "$repos/tool" v1.0.0
+toolSource=$(native "$repos/tool")
+bin="$work/home/bin"
+run "$xl" install --list
+expect "install --list without programs" 0 "no programs are installed"
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install" 0 "is not on PATH"
+run "$bin/tool$EXE"
+expect "the installed program runs" 0 "tool one says 1"
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install of an installed version" 0 "tool v1.0.0 is already installed"
+tool two
+commit "$repos/tool" v1.1.0
+run env PATH="$bin:$PATH" "$xl" install --source "$toolSource" example.com/t/tool
+expect "install updates to the newest tag" 0 "building example.com/t/tool v1.1.0"
+[[ "$out" != *"not on PATH"* ]] && out="found" || out="not found: $out"
+expect "install sees its directory on PATH" 0 "found"
+run "$bin/tool$EXE"
+expect "the updated program runs" 0 "tool two says 1"
+printf 'broken\n' >"$repos/tool/src/main.xl"
+commit "$repos/tool" v1.2.0
+run "$xl" install --source "$toolSource" example.com/t/tool
+expect "install of a program that does not build is E0793" 1 "E0793"
+run "$bin/tool$EXE"
+expect "a failed install keeps the old program" 0 "tool two says 1"
+run "$xl" install --source "$toolSource" example.com/t/tool@v1.0.0
+run "$xl" install --list
+expect "install of a given tag" 0 "tool v1.0.0 "
+run "$xl" install --source "$toolSource" example.com/other/tool
+expect "another program of the same name is E0740" 1 "already installed from example.com/t/tool"
+run "$xl" install --source "$(native "$repos/b")" example.com/t/b
+expect "install of a library is E0711" 1 "it is a library"
+git -C "$repos/hello" init -q
+printf '[package]\nedition = "%s"\n' "$edition" >"$repos/hello/xlang.toml"
+printf 'from "std" import println\n@entry fn main() -> i32 {\n    println("hello")\n    return 0\n}\n' >"$repos/hello/main.xl"
+commit "$repos/hello" v0.1.0
+run "$xl" install --source "$(native "$repos/hello")" "example.com/t/hello@$(git -C "$repos/hello" rev-parse HEAD)"
+expect "install of a commit" 0 "installed "
+run "$bin/hello$EXE"
+expect "the program of a commit runs" 0 "hello"
+run "$xl" __complete bash 1 uninstall ""
+expect "completion offers the installed programs" 0 "tool"
+if [ "$windows" = 0 ]; then
+  mkdir -p "$work/nobody"
+  run env HOME="$work/nobody" PATH=/usr/bin:/bin "$root/scripts/uninstall.sh" --list
+  expect "uninstall.sh lists the installed programs" 0 "bin/hello bin/tool"
+fi
+run "$xl" uninstall tool example.com/t/hello
+expect "uninstall by name and by repository" 0 "removed "
+out=$(ls -A "$bin"; ls -d "$work/home"/build-* 2>/dev/null || true)
+code=0; [ -z "$out" ] && out="nothing left"
+expect "uninstall and install leave nothing behind" 0 "nothing left"
+run "$xl" uninstall tool
+expect "uninstall of an unknown program is E0740" 1 "E0740"
+
+# --- xl task: the [scripts] of xlang.toml ------------------------------------------------------------------------------------------
+tasks="$work/tasks"
+mkdir -p "$tasks/sub"
+inside / "$xl" task
+expect "task outside a project is E0740" 1 "no xlang.toml"
+{
+  printf '[scripts]   # the commands of the project\n'
+  printf 'args = '"'"'"%s" "from the script"'"'"'\n' "$(native "$work/hello/hello$EXE")"
+  printf 'both = "echo first&& echo second"\nstop = "exit 7"\nhere = "echo in > where.txt"\n'
+  printf '[other]\nnot-a-script = 1\n'
+} >"$tasks/xlang.toml"
+inside "$tasks/sub" "$xl" task
+expect "task lists the scripts" 0 "both  echo first&& echo second"
+[[ "$out" == *not-a-script* ]] && out="listed" || out="left out"
+expect "task leaves other tables alone" 0 "left out"
+inside "$tasks/sub" "$xl" task args "two words" 'a"b' '%PATH%' "it's"
+expect "task passes arguments and the status" 5 "arg 1 = from the script"
+expect "task keeps an argument with a blank whole" 5 "arg 2 = two words"
+expect "task keeps a quote" 5 'arg 3 = a"b'
+expect "task expands nothing in an argument" 5 "arg 4 = %PATH%"
+expect "task keeps an apostrophe" 5 "arg 5 = it's"
+inside "$tasks/sub" "$xl" task both
+expect "task runs a command line of the shell" 0 "second"
+inside "$tasks/sub" "$xl" task stop
+expect "task returns the status of the script" 7 ""
+inside "$tasks/sub" "$xl" task here
+[ -f "$tasks/where.txt" ] && out="root" || out="elsewhere"
+expect "task runs in the project root" 0 "root"
+inside "$tasks" "$xl" task bth
+expect "task suggests a name" 1 "did you mean \`both\`?"
+printf '[scripts]\nbroken = 5\n' >"$tasks/xlang.toml"
+inside "$tasks" "$xl" task
+expect "a script that is no string is E0740" 1 "xlang.toml:2"
+
+# --- xl watch: rebuild and restart on a change --------------------------------------------------------------------------------------
+watched="$work/watched"
+mkdir -p "$watched/src" "$watched/build"
+printf '[package]\nroot = "src"\n' >"$watched/xlang.toml"
+# answer <n> <statement>: a program that says <n> and then runs <statement>.
+answer() {
+  printf 'from "std" import println\nfrom "std/sys" import sysPollIn\nfrom "part" import part\n@entry fn main() -> i32 {\n    println("answer {}", part())\n    %s\n}\n' "$2" >"$watched/src/main.xl"
+  printf 'export fn part() -> i32 { return %s }\n' "$1" >"$watched/src/part.xl"
+}
+# until_log <name> <text>: waits until the watch wrote <text>.
+until_log() {
+  out="" code=1
+  for _ in $(seq 200); do
+    out=$(cat "$work/watch.log")
+    if [[ "$out" == *"$2"* ]]; then code=0; break; fi
+    kill -0 "$watcher" 2>/dev/null || break
+    sleep 0.1
+  done
+  expect "$1" 0 "$2"
+}
+# end_watch: ends the watch and the program it runs. The `kill` of Git Bash does not reach a native program reliably, and `wait` would
+# then never return; taskkill ends the process tree by its Windows id (https://cygwin.com/cygwin-ug-net/proc.html, winpid).
+end_watch() {
+  if [ "$windows" = 1 ]; then
+    taskkill //F //T //PID "$(cat "/proc/$watcher/winpid" 2>/dev/null)" >/dev/null 2>&1 || true
+  else
+    kill "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
+  fi
+}
+# The first program waits 60 seconds (longer on Windows): only a watch that stops it gets to the next one.
+answer 1 $'sysPollIn(nil, 0, 60000)\n    return 0'
+(cd "$watched" && exec "$xl" watch >"$work/watch.log" 2>&1) &
+watcher=$!
+until_log "watch runs the program" "answer 1"
+printf 'export fn part() -> i32 { return 2 }\n' >"$watched/src/part.xl"
+until_log "watch restarts a running program when a module changes" "answer 2"
+printf 'export fn part() -> i32 { return missing }\n' >"$watched/src/part.xl"
+until_log "watch goes on after a failed build" "run failed; waiting for a change"
+answer 3 'return 3'
+until_log "watch builds again after a failed build" "answer 3"
+until_log "watch reports how the program ended" "ended with status 3"
+before=$(wc -l <"$work/watch.log")
+printf 'ignored\n' >"$watched/build/other.xl"
+printf 'ignored\n' >"$watched/src/notes.txt"
+sleep 1
+[ "$(wc -l <"$work/watch.log")" = "$before" ] && out="quiet" || out="ran again"
+code=0; expect "watch ignores build/ and other files" 0 "quiet"
+end_watch
+(cd "$watched" && exec "$xl" watch check >"$work/watch.log" 2>&1) &
+watcher=$!
+until_log "watch check" "check done; waiting for a change"
+rm "$watched/src/part.xl"
+until_log "watch notices a removed file" "check failed; waiting for a change"
+end_watch
+inside "$watched" "$xl" watch nothing.xl
+expect "watch of a missing file is E0711" 1 "E0711"
+
+# --- xl completion: the commands on offer are those of `xl help`, the scripts work in the installed shells -------------------------
+run "$xl" help
+listed=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^  \([a-z-]*\) .*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
+run "$xl" __complete bash 0 ""
+offered=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^\([a-z-]*\)\t.*/\1/p' | grep -vx help | LC_ALL=C sort | tr '\n' ' ')
+out="$offered"
+expect "completion offers every command of xl help" 0 "$listed"
+for group in pkg lc std sysroot; do
+  run "$xl" "$group" help
+  # crt, sdk and wdk are the parts of `xl sysroot`, not commands.
+  listed=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^  \([a-z]\{1,\}\) .*/\1/p' | grep -vxE 'crt|sdk|wdk' | LC_ALL=C sort -u | tr '\n' ' ')
+  run "$xl" __complete bash 1 "$group" ""
+  out=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^\([a-z-]*\)\t.*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
+  expect "completion offers every command of xl $group" 0 "$listed"
+done
+run "$xl" completion tcsh
+expect "completion for another shell is E0740" 1 "E0740"
+mkdir -p "$work/onpath"
+cp "$xl" "$work/onpath/xl$EXE"
+run "$root/test/shells.sh" "$work/onpath"
+expect "completion in the shells" 0 " 0 failed"
+printf '%s\n' "$out" | grep -E '^(skip|shells)' | awk '{ print "     " $0 }'
 
 # --- xl fmt: the formatter -------------------------------------------------------------------------------------------------------------------------
 mkdir -p "$work/fmtp"

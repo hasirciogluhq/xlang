@@ -1,5 +1,6 @@
 // `xlang.lock`: the exact tag and commit of every downloaded package (xlang-docs/compiler/packages.md "xlang.lock"). Written only by
-// `xl pkg`, sorted by name so that it diffs cleanly; every entry is one `[[package]]` table:
+// `xl pkg`, sorted by name so that it diffs cleanly; every entry is one `[[package]]` table. The record of the installed programs
+// (program/command.xl) is a file of the same format:
 //
 //     [[package]]
 //     name = "github.com/user/repo"
@@ -48,10 +49,12 @@ export class Locked {
 
 export class Lock {
     file: String
+    writer: String     // the first line: what the file is and which command owns it
     entries: Vec<Locked>
 
     fn init(self, file: *String) {
         self.file = file.clone()
+        self.writer = String("xlang.lock: written by `xl pkg`")
     }
 
     /// The entry `name`, or -1.
@@ -73,7 +76,7 @@ export class Lock {
     }
 
     fn text(self) -> String {
-        local out = String("# xlang.lock: written by `xl pkg`; do not edit.\n")
+        local out = format("# {}; do not edit.\n", &self.writer)
         for e in self.entries {
             local name = quote(&e.name)
             local ref = quote(&e.ref)
@@ -92,7 +95,7 @@ export class Lock {
 }
 
 fn bad(file: *String, line: usize, what: str) -> Result<Lock, Problem> {
-    return fail<Lock>("E0740", format("{}:{}: {}", file, line + 1, what), String("delete xlang.lock and run `xl pkg install`"))
+    return fail<Lock>("E0740", format("{}:{}: {}", file, line + 1, what), String("delete the file and install again"))
 }
 
 /// Reads the lock at `path`; an empty lock when the file does not exist.

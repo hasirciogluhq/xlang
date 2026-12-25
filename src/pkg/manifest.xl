@@ -54,14 +54,14 @@ export class Dep {
     fn value(self) -> String {
         if self.onDisk() {
             local p = quote(&self.path)
-            return format("{ path = {} }", &p)
+            return format("{{ path = {} }}", &p)
         }
         local v = quote(&self.ref)
         if self.source.length() == 0 {
-            return self.kind.equals("version") ? v : format("{ {} = {} }", &self.kind, &v)
+            return self.kind.equals("version") ? v : format("{{ {} = {} }}", &self.kind, &v)
         }
         local s = quote(&self.source)
-        return format("{ {} = {}, source = {} }", &self.kind, &v, &s)
+        return format("{{ {} = {}, source = {} }}",&self.kind, &v, &s)
     }
 
     fn clone(self) -> Dep {
@@ -172,8 +172,8 @@ export class Manifest {
             local s = Scan(line)
             if s.end() { continue }
             if s.peek() == 91 {
-                inDeps = isHeader(line, "dependencies")
-                inPackage = isHeader(line, "package")
+                inDeps = Scan(line).isTable("dependencies")
+                inPackage = Scan(line).isTable("package")
                 if inDeps {
                     self.header = i as i64
                     self.last = i as i64
@@ -231,7 +231,7 @@ export class Manifest {
         }
         if !s.eat(61) { return self.bad<Dep>(line, String("has no `=`")) }
         s.blank()
-        if s.peek() == 34 {
+        if s.peek() == b'"' || s.peek() == b'\'' {
             switch s.string() {
                 case Option.Some(v) {
                     d.kind = String("version")
@@ -329,17 +329,6 @@ export class Manifest {
         local text = self.text()
         return writeAtomic(&self.file, &text)
     }
-}
-
-/// `[name]` with optional blanks and comment.
-fn isHeader(line: *String, name: str) -> bool {
-    local s = Scan(line)
-    if !s.eat(91) { return false }
-    switch s.key() {
-        case Option.Some(k) { if !k.equals(name) { return false } }
-        case Option.None { return false }
-    }
-    return s.eat(93) && s.end()
 }
 
 /// Reads the manifest at `path` (an empty one when the file does not exist). `project` allows `latest`.

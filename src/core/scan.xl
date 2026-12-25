@@ -1,6 +1,6 @@
 // A cursor over one line of `xlang.toml` or `xlang.lock`: the TOML subset these files use (https://toml.io/en/v1.0.0): section
-// headers, `key = value` with bare or basic-quoted keys, basic strings, booleans, one-line arrays of strings and one-line inline
-// tables, and `#` comments. Lines are read one at a time so that edits can replace a single line and keep every other byte,
+// headers, `key = value` with bare or basic-quoted keys, basic and literal strings, booleans, one-line arrays of strings and
+// one-line inline tables, and `#` comments. Lines are read one at a time so that edits can replace a single line and keep every other byte,
 // comments included.
 from "std" import String, Vec, Option
 
@@ -57,12 +57,31 @@ export class Scan {
         return Option.Some(out)
     }
 
-    /// A basic string `"..."`; None when it is missing or not closed on this line.
+    /// True when the line is the table header `[name]`, with optional blanks and comment.
+    fn isTable(self, name: str) -> bool {
+        if !self.eat(b'[') { return false }
+        switch self.key() {
+            case Option.Some(k) { if !k.equals(name) { return false } }
+            case Option.None { return false }
+        }
+        return self.eat(b']') && self.end()
+    }
+
+    /// A basic string `"..."` or a literal string `'...'` (no escapes); None when it is missing or not closed on this line.
     fn string(self) -> Option<String> {
         self.blank()
+        local out = String()
+        if self.eat(b'\'') {
+            while self.more() {
+                local c = self.peek()
+                self.at++
+                if c == b'\'' { return Option.Some(out) }
+                out.push(c)
+            }
+            return Option.None
+        }
         if self.peek() != 34 { return Option.None }
         self.at++
-        local out = String()
         while self.more() {
             local c = self.peek()
             self.at++
@@ -78,7 +97,7 @@ export class Scan {
         return Option.None
     }
 
-    /// A one-line array of basic strings, `["a", "b"]` (a trailing comma is allowed); None when it is anything else.
+    /// A one-line array of strings,`["a", "b"]` (a trailing comma is allowed); None when it is anything else.
     fn strings(self) -> Option<Vec<String>> {
         if !self.eat(91) { return Option.None }
         local out: Vec<String> = Vec<String>()

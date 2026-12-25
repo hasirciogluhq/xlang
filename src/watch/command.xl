@@ -1,0 +1,211 @@
+// `xl watch`: builds, runs, checks or tests again whenever a source changes (xlang-docs/compiler/cli.md "xl watch").
+//
+//   xl watch [run] [flags] [file.xl] [args...]     the program is stopped, rebuilt and started again
+//   xl watch build|check|test [arguments]          the command runs again
+//
+// The arguments are those of the command. Watched (files.xl) are the project, or the directory of the file outside a project (for
+// `test` the current directory), and the packages used in place: `path` dependencies and the `[modules]` of xlang.local.toml. The
+// watch goes on after a failed build and ends with Ctrl+C.
+from "std" import String, Vec, Option, Result, println, eprintln, format, files, sysClockNanos
+from "std/sys" import sysPollIn
+from "std/os/process" import Command, executable, exists as isRunning
+from "../core/problem" import Problem, fail, report
+from "../core/host" import joinS, parent, exe
+from "../core/proc" import Line, call
+from "../pkg/manifest" import findManifest
+from "../build/command" import Request, requestOf, rootFile, compileLine, compile, scratchDir, tempDir, exitOf
+from "../build/setup" import setupOf
+from "files" import Watched
+
+define SCAN_MS = 200             // between two looks at the files
+define SETTLE_MS = 60            // an editor writes several files, or one in steps: wait until a look finds nothing new
+define STOP_MS = 2000            // how long a program may take to end after it was asked to
+
+/// Waits `ms` milliseconds. The stdlib has no sleep; a wait for no descriptor at all is one. On Windows that wait counts turns of the
+/// system timer (up to 16 ms each) instead of milliseconds, so there the clock is read after each turn.
+fn pause(ms: i64) {
+    #if os == "windows"
+    local until = sysClockNanos() + ms * 1000000
+    while sysClockNanos() < until { sysPollIn(nil, 0, 1) }
+    #else
+    sysPollIn(nil, 0, ms as i32)
+    #endif
+}
+
+/// A line of xl's own, on stderr so that a program's output stays clean.
+fn note(text: String) { eprintln("[xl watch] {}", &text) }
+
+class Watch {
+    mode: String                 // run, build, check or test
+    args: Vec<String>            // the arguments of that command
+    request: Request             // the same for `run`
+    dir: String                  // where the program of `run` is built
+    roots: Vec<String>
+    files: Watched
+    child: Command
+    running: bool
+
+    fn init(self) {
+        self.files = Watched()
+        self.child = Command(String())
+        self.running = false
+    }
+
+    /// The directories to watch. They are found again before each round, because the manifests may have changed; a manifest that cannot
+    /// be read leaves the project itself, so that repairing it is noticed.
+    fn findRoots(self) {
+        self.roots.clear()
+        local base = files.currentDir()
+        local file = String()
+        if !self.mode.equals("test") {
+            switch rootFile(&self.request) {
+                case Result.Ok(f) {
+                    file = files.absolute(&f)
+                    base = parent(&file)
+                }
+                case Result.Err(p) { }
+            }
+        }
+        switch findManifest(&base) {
+            case Option.Some(m) { self.roots.push(parent(&m)) }
+            case Option.None { self.roots.push(base.clone()) }
+        }
+        // setupOf only reads the directory of the file; `test` has no single one.
+        if file.length() == 0 { file = joinS(&base, &String("main.xl")) }
+        switch setupOf(&file, &self.request.std) {
+            case Result.Ok(s) { for r in s.roots { if !r.dir.contains("/.xlang/cache/") { self.roots.push(files.absolute(&r.dir)) } } }
+            case Result.Err(p) { }
+        }
+    }
+
+    /// One round: the command, or the build and the start of the program.
+    fn round(self) -> Result<i32, Problem> {
+        if !self.mode.equals("run") {
+            switch executable() {
+                case Option.Some(me) {
+                    local l = Line(&me)
+                    l.addS(&self.mode)
+                    for a in self.args { l.addS(a) }
+                    return call(&l, "E0740")
+                }
+                case Option.None { return fail<i32>("E0740", String("cannot find the path of the running xl"), String("start xl by its full path")) }
+            }
+        }
+        local file = rootFile(&self.request)?
+        local build = compileLine(&self.request, &file)?
+        local name = exe("program")
+        local program = joinS(&self.dir, &name)
+        build.add("-o").addS(&program)
+        local built = compile(&build)?
+        if built != 0 { return Result.Ok(built) }
+        local l = Line(&program)
+        for a in self.request.args { l.addS(a) }
+        self.child = l.command()
+        if self.child.start().isSome() {
+            return fail<i32>("E0740", format("{} could not be started", &program), String("a build for another system runs only there"))
+        }
+        self.running = true
+        return Result.Ok(0)
+    }
+
+    /// Ends the program: asked first, then killed.
+    fn stop(self) {
+        if !self.running { return }
+        self.running = false
+        self.child.terminate()
+        local until = sysClockNanos() + STOP_MS * 1000000
+        while !self.child.poll(false) {
+            if sysClockNanos() > until { self.child.kill() }
+            pause(10)
+        }
+    }
+
+    /// Says how the program ended, once.
+    fn reap(self) {
+        if !self.running || !self.child.poll(false) { return }
+        self.running = false
+        local s = self.child.status
+        local how = s.signal != 0 ? format("was ended by signal {}", s.signal) : format("ended with status {}", s.code)
+        note(format("the program {}; waiting for a change", &how))
+    }
+
+    fn loop(self) {
+        self.findRoots()
+        self.files.scan(&self.roots)
+        while true {
+            switch self.round() {
+                case Result.Ok(code) {
+                    if !self.running { note(format("{} {}; waiting for a change", &self.mode, code == 0 ? "done" : "failed")) }
+                }
+                case Result.Err(p) {
+                    report(&p)
+                    note(String("waiting for a change"))
+                }
+            }
+            // A change made during the round is found by the first look.
+            while !self.files.scan(&self.roots) {
+                self.reap()
+                pause(SCAN_MS)
+            }
+            local what = self.files.changed.clone()
+            self.stop()
+            do { pause(SETTLE_MS) } while self.files.scan(&self.roots)
+            note(what.length() > 0 ? format("{} changed", &what) : String("a file is gone"))
+            // New packages bring new directories; what is in them is the state to compare with, not a change.
+            self.findRoots()
+            self.files.scan(&self.roots)
+        }
+    }
+}
+
+/// Removes the directories of watches that ended: Ctrl+C ends xl before it could do so itself.
+fn sweep() {
+    local tmp = tempDir()
+    for name in files.listDir(&tmp) {
+        if !name.startsWith("xl-watch-") { continue }
+        local pid: i32 = 0
+        for c in name.slice(9, name.length() - 9).asStr() { pid = c >= b'0' && c <= b'9' && pid < 100000000 ? pid * 10 + (c - b'0') as i32 : 0 }
+        if pid > 0 && !isRunning(pid) { files.removeAll(&joinS(&tmp, name)) }
+    }
+}
+
+fn usage() {
+    println("usage: xl watch [run] [flags] [file.xl] [program arguments...]")
+    println("       xl watch build|check|test [arguments...]")
+    println("")
+    println("Runs the command, and again whenever an .xl file, xlang.toml, xlang.lock or xlang.local.toml of the project or of a")
+    println("package used in place changes. `run` stops the program and starts the new build. Ctrl+C ends the watch.")
+}
+
+fn watch(args: *Vec<String>) -> Result<i32, Problem> {
+    local w = Watch()
+    w.mode = String("run")
+    for a, i in args {
+        if i == 0 && (a.equals("run") || a.equals("build") || a.equals("check") || a.equals("test")) {
+            w.mode = a.clone()
+            continue
+        }
+        w.args.push(a.clone())
+    }
+    // A command line that cannot work is refused now, not in every round.
+    if !w.mode.equals("test") {
+        w.request = requestOf(&w.args, w.mode.equals("run"))?
+        // Bound to a name on purpose: xlc rc.19 frees the value of a bare `f()?` statement twice.
+        local root = rootFile(&w.request)?
+    }
+    if w.mode.equals("run") {
+        sweep()
+        w.dir = scratchDir("watch")?
+    }
+    w.loop()
+    return Result.Ok(0)
+}
+
+/// `xl watch ...`; `args` starts after `watch`.
+export fn watchMain(args: *Vec<String>) -> i32 {
+    if !args.isEmpty() && (args.get(0).equals("--help") || args.get(0).equals("-h")) {
+        usage()
+        return 0
+    }
+    return exitOf(watch(args))
+}

@@ -1,0 +1,85 @@
+// Noticing that sources changed, for `xl watch`. The files are looked at again and again rather than announced by the OS
+// (inotify, FSEvents, ReadDirectoryChangesW): that works on every OS and on network and container mounts, which deliver no events,
+// and a scan of a few thousand files costs milliseconds.
+//
+// What is watched: the `.xl` files and `xlang.toml`, `xlang.lock` and `xlang.local.toml` under the given directories. Directories
+// named `build` or `node_modules`, or starting with `.`, are not entered.
+from "std" import String, Vec, HashMap, Option, fsReadAllString, fsStat, files, fnv1a64, sysClockSeconds
+from "std/io/dir" import fsListDir, DirEntry
+from "../core/host" import joinS
+
+define LIST_MAX = 4096           // entries read from one directory
+// A file time can be as coarse as one or two seconds (FAT: https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times), so
+// a file this fresh may change again without a new time.
+define FRESH_SECONDS = 2
+
+/// What a file looked like. The content decides: saving a file without changing it is no change.
+struct Stamp {
+    size: i64
+    modified: i64
+    hash: u64
+    settled: bool        // the time was old enough to tell the next change apart
+}
+
+export class Watched {
+    seen: HashMap<String, Stamp>
+    now: HashMap<String, Stamp>
+    changed: String                   // a file that changed in the last scan; empty when none did
+    entries: Vec<DirEntry>
+
+    fn init(self) {
+        self.seen = HashMap<String, Stamp>()
+        self.now = HashMap<String, Stamp>()
+        self.entries = Vec<DirEntry>()
+        self.entries.reserve(LIST_MAX)
+    }
+
+    /// Looks at everything under `roots`; true when something differs from the last scan.
+    fn scan(self, roots: *Vec<String>) -> bool {
+        self.now.clear()
+        self.changed.clear()
+        for r in roots { self.enter(r) }
+        local differs = self.changed.length() > 0 || self.now.length() != self.seen.length()
+        self.seen.clear()
+        for i in 0..self.now.cap {
+            if self.now.live[i] != 0 { self.seen.put(self.now.keyAt(i).clone(), *self.now.valueAt(i)) }
+        }
+        return differs
+    }
+
+    fn enter(self, dir: *String) {
+        local dirs: Vec<String> = Vec<String>()
+        for i in 0..fsListDir(dir.cstr(), self.entries.data, LIST_MAX) {
+            local name = String()
+            for c in self.entries.data[i].name { if *c == 0 { break } name.push(*c) }
+            local path = joinS(dir, &name)
+            // d_type 4 is a directory; 0 (unknown, some file systems) asks stat. Links to directories are not followed: they can loop.
+            local kind = self.entries.data[i].kind
+            if kind == 4 || (kind == 0 && files.isDir(&path)) {
+                if !name.startsWith(".") && !name.equals("build") && !name.equals("node_modules") { dirs.push(path) }
+            } else if name.endsWith(".xl") || name.equals("xlang.toml") || name.equals("xlang.lock") || name.equals("xlang.local.toml") {
+                self.look(&path)
+            }
+        }
+        for d in dirs { self.enter(d) }
+    }
+
+    fn look(self, path: *String) {
+        local stat = fsStat(path.cstr())
+        if !stat.ok { return }
+        local old = Stamp { size: -1 }
+        switch self.seen.get(path.clone()) {
+            case Option.Some(s) { old = *s }
+            case Option.None { }
+        }
+        local s = Stamp { size: stat.size, modified: stat.mtimeSec, hash: old.hash, settled: true }
+        if !old.settled || old.size != s.size || old.modified != s.modified {
+            // Taken before the read: a write during it leaves the stamp unsettled.
+            s.settled = stat.mtimeSec + FRESH_SECONDS < sysClockSeconds()
+            local text = fsReadAllString(path.cstr())
+            s.hash = fnv1a64(text.ptr, text.length())
+            if old.size != s.size || old.hash != s.hash { self.changed = path.clone() }
+        }
+        self.now.put(path.clone(), s)
+    }
+}

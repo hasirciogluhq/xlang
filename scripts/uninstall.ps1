@@ -15,8 +15,9 @@
 #   %LOCALAPPDATA%\xlang and $XL_INSTALL_DIR   xl.exe, the xl.old.exe kept by `xl self-update`, and their user PATH entries
 #   xl.exe, xlc.exe on PATH                     only a file whose bytes carry the xlang marker (`hasirciogluhq` for xl,
 #                                               `_xl_initAll` for xlc)
-#   $XLANG_HOME                                 the compilers and stdlibs of `xl lc` and `xl std` and the Windows libraries of
-#                                               `xl sysroot` (default %USERPROFILE%\.xlang)
+#   $XLANG_HOME                                 the compilers and stdlibs of `xl lc` and `xl std`, the Windows libraries of
+#                                               `xl sysroot` and the programs of `xl install` (default %USERPROFILE%\.xlang), and
+#                                               a user PATH entry for its `bin`
 #   %TEMP%\xl-install-*                         left by an interrupted install.ps1
 #   editors                                     the `xlang.xlang` extension of VS Code, VS Code Insiders, VSCodium and Cursor
 # A project's own `.xlang\cache` belongs to the project and is left alone (`xl pkg clean` empties it).
@@ -65,10 +66,14 @@ foreach ($name in 'xl', 'xlc') {
     }
 }
 
-# The toolchain of `xl lc` and `xl std` (src/lc/toolchain.xl).
+# The toolchain of `xl lc` and `xl std` (src/lc/toolchain.xl) and the programs of `xl install` (src/program/command.xl).
 foreach ($h in @($env:XLANG_HOME, (Join-Path $env:USERPROFILE '.xlang')) | Where-Object { $_ } | Select-Object -Unique) {
+    $bin = Join-Path $h 'bin'
+    if ($userPath -split ';' | Where-Object { $_ -and $_.Replace('/', '\').TrimEnd('\') -eq $bin.Replace('/', '\') }) {
+        Add-Item 'path' $bin "user PATH entry $bin"
+    }
     if (-not (Test-Path $h)) { continue }
-    $installed = (@('xlc', 'std', 'sysroot') | ForEach-Object { Get-ChildItem -Directory -ErrorAction SilentlyContinue (Join-Path $h $_) | ForEach-Object { "$($_.Parent.Name)/$($_.Name)" } }) -join ' '
+    $installed = (@('xlc', 'std', 'sysroot', 'bin') | ForEach-Object { Get-ChildItem -ErrorAction SilentlyContinue (Join-Path $h $_) | ForEach-Object { "$($_.Parent.Name)/$($_.Name)" } }) -join ' '
     Add-Item 'dir' $h "$h  ($(Get-Size $h); $(if ($installed) { $installed } else { 'no releases' }))"
 }
 
@@ -112,7 +117,7 @@ foreach ($i in ($picked | Select-Object -Unique)) {
             { $_ -in 'file', 'dir' } { Remove-Item -LiteralPath $it.Target -Recurse -Force }
             'path' {
                 $current = [Environment]::GetEnvironmentVariable('Path', 'User')
-                $kept = ($current -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $it.Target.TrimEnd('\') }) -join ';'
+                $kept = ($current -split ';' | Where-Object { $_ -and $_.Replace('/', '\').TrimEnd('\') -ne $it.Target.Replace('/', '\').TrimEnd('\') }) -join ';'
                 [Environment]::SetEnvironmentVariable('Path', $kept, 'User')
             }
             'ext' {

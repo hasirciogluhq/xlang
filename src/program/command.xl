@@ -1,0 +1,250 @@
+// `xl install` and `xl uninstall`: programs from git, for the user rather than for a project (xlang-docs/compiler/packages.md
+// "Installing programs").
+//
+//   install [--source <url|dir>] [--force] <repo[@ref]>...   build the program and put it into $XLANG_HOME/bin
+//   install --list                                           the installed programs
+//   uninstall <name|repo>...                                 remove programs
+//
+// A program is a repository whose xlang.toml stands at its root next to a main.xl, or whose `[package] root` holds one; it is named
+// after the last part of the repository path. It is built with -O2 by the active toolchain and with exactly the packages its own
+// xlang.lock names. The sources are cloned into $XLANG_HOME/build-<pid> and removed afterwards; the executable moves from there into
+// `bin` with one rename, so an interrupted or failed install leaves the old program in place.
+//
+// $XLANG_HOME/programs.lock records what is installed, in the format of xlang.lock (pkg/lock.xl).
+from "std" import String, Vec, Result, println, format, split, trim, files
+from "std/os/process" import id as processId
+from "../core/problem" import Problem, Done, done, fail, finish
+from "../core/host" import join, joinS, exe, variable, xlangHome
+from "../core/git" import cloneTag, cloneCommit
+from "../pkg/manifest" import Dep, load
+from "../pkg/lock" import Lock, Locked, loadLock
+from "../pkg/resolve" import resolve, newestTag
+from "../pkg/command" import entryOf
+from "../build/command" import Request, compileLine, compile
+from "../build/setup" import LOCAL_FILE
+
+#if os == "windows"
+define PATH_SEPARATOR = ";"
+#else
+define PATH_SEPARATOR = ":"
+#endif
+
+/// `$XLANG_HOME/bin`.
+fn binDir() -> String {
+    local home = xlangHome()
+    return join(&home, "bin")
+}
+
+/// The last part of a repository path: `tool` of `github.com/user/tool`.
+fn nameOf(repo: *String) -> String {
+    local slash = repo.findLast("/")
+    return repo.slice((slash + 1) as usize, repo.length() - (slash + 1) as usize)
+}
+
+fn binaryOf(repo: *String) -> String {
+    local dir = binDir()
+    local file = exe(nameOf(repo).asStr())
+    return joinS(&dir, &file)
+}
+
+/// The names of the installed programs, for completion; a record that cannot be read offers none.
+export fn installedPrograms() -> Vec<String> {
+    local out = Vec<String>()
+    switch programs() {
+        case Result.Ok(lock) { for e in lock.entries { out.push(nameOf(&e.name)) } }
+        case Result.Err(p) { }
+    }
+    return out
+}
+
+fn programs() -> Result<Lock, Problem> {
+    local home = xlangHome()
+    local file = join(&home, "programs.lock")
+    local lock = loadLock(&file)?
+    lock.writer = String("programs.lock: written by `xl install`")
+    return Result.Ok(lock)
+}
+
+fn short(commit: *String) -> String { return commit.slice(0, commit.length() < 12 ? commit.length() : 12) }
+
+/// True when the shell finds what is in `dir`. Windows ignores the case of paths and takes both slashes.
+fn onPath(dir: *String) -> bool {
+    for entry in split(variable("PATH").asStr(), PATH_SEPARATOR) {
+        #if os == "windows"
+        local a = entry.replaceAll("\\", "/")
+        local b = dir.replaceAll("\\", "/")
+        if a.equalsIgnoreCase(b.asStr()) || a.equalsIgnoreCase(format("{}/", &b).asStr()) { return true }
+        #else
+        if entry.equals(dir) || entry.equals(&format("{}/", dir)) { return true }
+        #endif
+    }
+    return false
+}
+
+/// The file to build in the checkout `dir`, with the packages of the program downloaded beside it.
+fn prepare(dir: *String, repo: *String) -> Result<String, Problem> {
+    local manifest = join(dir, "xlang.toml")
+    // Without its own manifest the build would take the nearest one above, which is some other project's.
+    if !files.exists(&manifest) {
+        return fail<String>("E0711", format("{} has no xlang.toml at its root", repo), String("only an xlang project can be installed"))
+    }
+    // The overrides of one developer's machine; it does not belong into a repository, and would replace the compiler here.
+    local overrides = join(dir, LOCAL_FILE)
+    files.removeFile(&overrides)
+    local m = load(&manifest, true)?
+    local file = join(dir, "main.xl")
+    if !files.exists(&file) {
+        local root = m.importRoot()
+        file = join(&root, "main.xl")
+    }
+    if !files.exists(&file) {
+        return fail<String>("E0711", format("{} has no main.xl: it is a library, not a program", repo), format("use it in a project with `xl pkg install {}`", repo))
+    }
+    local lockFile = join(dir, "xlang.lock")
+    local old = loadLock(&lockFile)?
+    local none = Vec<String>()
+    local lock = resolve(&m, &old, &none, false)?
+    lock.save()?
+    return Result.Ok(file)
+}
+
+/// Builds and installs what `d` names, and records it.
+fn installOne(d: *Dep, force: bool) -> Done {
+    local installed = programs()?
+    local name = nameOf(&d.name)
+    for e in installed.entries {
+        if nameOf(&e.name).equals(&name) && !e.name.equals(&d.name) {
+            return fail<bool>("E0740", format("a program named {} is already installed from {}", &name, &e.name), format("run `xl uninstall {}` first", &name))
+        }
+    }
+    local url = d.url()
+    if d.ref.length() == 0 || d.latest() { d.ref = newestTag(&url)? }
+    local binary = binaryOf(&d.name)
+    local at = installed.find(&d.name)
+    if at >= 0 && !force && files.exists(&binary) {
+        local have = installed.entries.get(at as usize)
+        if have.ref.equals(&d.ref) && have.source.equals(&url) {
+            println("{} {} is already installed (--force builds it again)", &name, &d.ref)
+            return done()
+        }
+    }
+
+    local home = xlangHome()
+    local leaf = format("build-{}", processId())
+    local work = joinS(&home, &leaf)
+    local dir = join(&work, "source")
+    files.removeAll(&work)
+    if !files.makeDirAll(&work) { return fail<bool>("E0793", format("could not create {}", &work), String("check that XLANG_HOME is writable")) }
+    defer files.removeAll(&work)
+    println("building {} {}", &d.name, &d.ref)
+    local commit = d.kind.equals("rev") ? cloneCommit(&url, &d.ref, &dir)? : cloneTag(&url, &d.ref, &dir)?
+
+    local r = Request()
+    r.file = prepare(&dir, &d.name)?
+    local file = exe(name.asStr())
+    local fresh = joinS(&work, &file)
+    r.flags.push(String("-O2"))
+    r.flags.push(String("-o"))
+    r.flags.push(fresh.clone())
+    local line = compileLine(&r, &r.file)?
+    if compile(&line)? != 0 {
+        return fail<bool>("E0793", format("{} {} does not build with the active toolchain", &d.name, &d.ref), String("see `xl lc list` and `xl std list`, or choose another tag with `<repo>@<tag>`"))
+    }
+
+    local bin = binDir()
+    if !files.makeDirAll(&bin) || !files.rename(&fresh, &binary) {
+        return fail<bool>("E0793", format("could not write {}", &binary), String("check that the directory is writable, and that the program is not running (Windows)"))
+    }
+    local e = Locked()
+    e.name = d.name.clone()
+    e.kind = d.kind.clone()
+    e.ref = d.ref.clone()
+    e.commit = commit
+    e.source = url
+    if at >= 0 { installed.entries.remove(at as usize) }
+    installed.add(e)
+    installed.save()?
+    println("installed {}", &binary)
+    if !onPath(&bin) { println("  {} is not on PATH; add it to run {} by its name", &bin, &name) }
+    return done()
+}
+
+fn list() -> Done {
+    local installed = programs()?
+    if installed.entries.isEmpty() { println("no programs are installed") }
+    for e in installed.entries {
+        local want = e.want()
+        local commit = short(&e.commit)
+        local gone = files.exists(&binaryOf(&e.name)) ? "" : " [missing]"
+        println("{} {} {} {}{}", &nameOf(&e.name), &want, &commit, &e.name, gone)
+    }
+    return done()
+}
+
+fn install(args: *Vec<String>) -> Done {
+    local wanted = Vec<Dep>()
+    local source = String()
+    local force = false
+    local at: usize = 0
+    while at < args.length() {
+        local a = args.get(at)
+        at++
+        if a.equals("--list") && args.length() == 1 { return list() }
+        if a.equals("--force") { force = true }
+        else if a.equals("--source") && at < args.length() {
+            source = args.get(at).clone()
+            at++
+        }
+        else if a.startsWith("--source=") { source = a.slice(9, a.length() - 9) }
+        else if a.startsWith("-") { return fail<bool>("E0740", format("unexpected argument `{}`", a), String("see `xl install --help`")) }
+        else { wanted.push(entryOf(a)?) }
+    }
+    if wanted.isEmpty() { return fail<bool>("E0740", String("`xl install` needs a repository"), String("xl install github.com/user/repo[@v1.2.0]")) }
+    if source.length() > 0 && wanted.length() > 1 { return fail<bool>("E0740", String("--source belongs to one repository"), String("install them one at a time")) }
+    for d in wanted {
+        // A directory is recorded with its full path, so that the record means the same from anywhere.
+        if source.length() > 0 { d.source = files.isDir(&source) ? files.absolute(&source) : source.clone() }
+        installOne(d, force)?
+    }
+    return done()
+}
+
+fn uninstall(args: *Vec<String>) -> Done {
+    for a in args {
+        local installed = programs()?
+        local at: i64 = -1
+        for e, i in installed.entries { if e.name.equals(a) || nameOf(&e.name).equals(a) { at = i as i64 } }
+        if at < 0 { return fail<bool>("E0740", format("{} is not installed", a), String("see `xl install --list`")) }
+        local binary = binaryOf(&installed.entries.get(at as usize).name)
+        if files.exists(&binary) && !files.removeFile(&binary) {
+            return fail<bool>("E0793", format("could not delete {}", &binary), String("check that the directory is writable, and that the program is not running (Windows)"))
+        }
+        installed.entries.remove(at as usize)
+        installed.save()?
+        println("removed {}", &binary)
+    }
+    return done()
+}
+
+fn usage() {
+    println("usage: xl install [--source <url|dir>] [--force] <repo[@ref]>...")
+    println("       xl install --list")
+    println("       xl uninstall <name|repo>...")
+    println("")
+    println("Builds a program from its git repository with the active toolchain and puts it into $XLANG_HOME/bin (~/.xlang/bin).")
+    println("The reference is a release tag or a full commit hash; without one the newest stable tag is taken, so the same command")
+    println("updates the program.")
+    println("")
+    println("  --source <url|dir>   clone from here instead of https://<repo>.git")
+    println("  --force              build it again even when this version is installed")
+    println("  --list               show the installed programs")
+}
+
+/// `xl install ...` and, when `remove`, `xl uninstall ...`; `args` starts after the command.
+export fn programMain(args: *Vec<String>, remove: bool) -> i32 {
+    if args.isEmpty() || args.get(0).equals("--help") || args.get(0).equals("-h") {
+        usage()
+        return args.isEmpty() ? 2 : 0
+    }
+    return finish(remove ? uninstall(args) : install(args))
+}

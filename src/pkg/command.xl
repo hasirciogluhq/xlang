@@ -8,6 +8,8 @@
 // `ref` is a release tag, `latest` or a full commit hash.
 //   remove <repo>...          delete the entries and refresh the lock
 //   list                      the locked packages; exit status 1 when one is missing from the cache
+//   tree                      who needs which package; exit status 1 as for `list`
+//   outdated                  the dependencies with a newer stable release or branch head
 //   clean                     delete .xlang/cache
 //
 // `install`, `update` and `remove` write xlang.toml and xlang.lock only after everything resolved.
@@ -18,6 +20,7 @@ from "../core/host" import join, parent
 from "manifest" import Manifest, Dep, load, findManifest, checkName, checkVersion, isCommit
 from "lock" import Lock, loadLock
 from "resolve" import resolve, newestTag, packageDir, cacheDir
+from "report" import tree, outdated
 
 export fn pkgUsage() {
     println("usage: xl pkg <command> [arguments]")
@@ -28,6 +31,8 @@ export fn pkgUsage() {
     println("  update [repo...]          move all (or the named) dependencies to their newest stable tag or branch head")
     println("  remove <repo>...          remove dependencies and refresh xlang.lock")
     println("  list                      show the locked packages")
+    println("  tree                      show which package needs which")
+    println("  outdated                  show the dependencies that have a newer stable tag or branch head")
     println("  clean                     delete the download cache (.xlang/cache)")
 }
 
@@ -50,7 +55,7 @@ fn lockPath(m: *Manifest) -> String {
 
 /// `repo@ref` split into the entry it asks for: a release tag or `latest` is a `version`, a full commit hash a `rev`. The reference
 /// is empty when none was given. `tag` and `branch` entries are written into xlang.toml by hand.
-fn entryOf(spec: *String) -> Result<Dep, Problem> {
+export fn entryOf(spec: *String) -> Result<Dep, Problem> {
     local at = spec.find("@")
     local d = Dep()
     d.kind = String("version")
@@ -187,6 +192,14 @@ fn list() -> Done {
     return done()
 }
 
+/// `xl pkg outdated` when `newer`, else `xl pkg tree`.
+fn about(newer: bool) -> Done {
+    local path = manifestPath(false)?
+    local m = load(&path, true)?
+    local lock = loadLock(&lockPath(&m))?
+    return newer ? outdated(&m, &lock) : tree(&m, &lock)
+}
+
 fn clean() -> Done {
     local path = manifestPath(false)?
     local root = parent(&path)
@@ -210,6 +223,8 @@ export fn pkgMain(args: *Vec<String>) -> i32 {
     if cmd.equals("update") || cmd.equals("up") { return finish(update(&rest)) }
     if cmd.equals("remove") || cmd.equals("rm") { return finish(remove(&rest)) }
     if cmd.equals("list") || cmd.equals("ls") { return finish(list()) }
+    if cmd.equals("tree") { return finish(about(false)) }
+    if cmd.equals("outdated") { return finish(about(true)) }
     if cmd.equals("clean") { return finish(clean()) }
     return finish(fail<bool>("E0740", format("unknown command `xl pkg {}`", cmd), String("see `xl pkg help`")))
 }
