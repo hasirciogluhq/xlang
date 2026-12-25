@@ -633,7 +633,17 @@ until_log() {
   done
   expect "$1" 0 "$2"
 }
-# The first program waits 60 seconds: only a watch that stops it gets to the next one.
+# end_watch: ends the watch and the program it runs. The `kill` of Git Bash does not reach a native program reliably, and `wait` would
+# then never return; taskkill ends the process tree by its Windows id (https://cygwin.com/cygwin-ug-net/proc.html, winpid).
+end_watch() {
+  if [ "$windows" = 1 ]; then
+    taskkill //F //T //PID "$(cat "/proc/$watcher/winpid" 2>/dev/null)" >/dev/null 2>&1 || true
+  else
+    kill "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
+  fi
+}
+# The first program waits 60 seconds (longer on Windows): only a watch that stops it gets to the next one.
 answer 1 $'sysPollIn(nil, 0, 60000)\n    return 0'
 (cd "$watched" && exec "$xl" watch >"$work/watch.log" 2>&1) &
 watcher=$!
@@ -651,15 +661,13 @@ printf 'ignored\n' >"$watched/src/notes.txt"
 sleep 1
 [ "$(wc -l <"$work/watch.log")" = "$before" ] && out="quiet" || out="ran again"
 code=0; expect "watch ignores build/ and other files" 0 "quiet"
-kill "$watcher" 2>/dev/null || true
-wait "$watcher" 2>/dev/null || true
+end_watch
 (cd "$watched" && exec "$xl" watch check >"$work/watch.log" 2>&1) &
 watcher=$!
 until_log "watch check" "check done; waiting for a change"
 rm "$watched/src/part.xl"
 until_log "watch notices a removed file" "check failed; waiting for a change"
-kill "$watcher" 2>/dev/null || true
-wait "$watcher" 2>/dev/null || true
+end_watch
 inside "$watched" "$xl" watch nothing.xl
 expect "watch of a missing file is E0711" 1 "E0711"
 
