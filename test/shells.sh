@@ -6,8 +6,8 @@
 set -u
 bin=$(cd "$1" && pwd)
 export PATH="$bin:$PATH"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); zdot=$(mktemp -d)
+trap 'rm -rf "$work" "$zdot"' EXIT
 cd "$work" || exit 1
 mkdir subdir; touch notes.txt app.xl
 printf '[scripts]\nserve = "echo serving"\nstop = "echo stopping"\n\n[dependencies]\n"github.com/u/one" = "v1.0.0"\n' >xlang.toml
@@ -32,7 +32,8 @@ cases() {
 bash_offers() { bash --norc --noprofile "$work/offers.bash" "$1"; }
 cat >"$work/offers.bash" <<'EOF'
 # Splits the line as Readline does, blanks and `=` and `:` as words of their own, and calls the completion function.
-source <(xl completion bash)
+# `source <(...)` reads nothing in Bash 3.2, the one of macOS.
+eval "$(xl completion bash)"
 COMP_LINE=$1; COMP_POINT=${#1}; COMP_WORDS=(); word=
 for ((i = 0; i < ${#1}; i++)); do
   c=${1:i:1}
@@ -52,19 +53,39 @@ cases bash
 check bash 'xl run ' 'app.xl subdir' "$(bash_offers 'xl run ')"
 
 if command -v zsh >/dev/null; then
-  # A real interactive zsh on a pseudo terminal; the candidates are caught where the completion system adds them.
+  # A real interactive zsh on a pseudo terminal; the candidates are caught where the completion system adds them. The setup is a
+  # start-up file, and the line is typed only once the line editor runs. The output is read all the time: on macOS a shell that sets
+  # its terminal up waits until what it printed was read.
+  export ZDOTDIR=$zdot
+  cat >"$zdot/.zshrc" <<'EOF'
+PROMPT=
+autoload -Uz compinit
+compinit -u -d $ZDOTDIR/.zcompdump
+source <(xl completion zsh)
+compadd() { local -a hits; builtin compadd -O hits "$@"; (( $#hits )) && print -rl -- "${hits[@]}" >>$ZDOTDIR/hits; builtin compadd "$@" }
+finish() { zle complete-word; : >$ZDOTDIR/done }
+zle -N finish
+bindkey '^X' finish
+zle-line-init() { : >$ZDOTDIR/ready }
+zle -N zle-line-init
+EOF
   cat >"$work/offers.zsh" <<'EOF'
 zmodload zsh/zpty
-zpty z zsh -f -i
-zpty -w z "PROMPT=; stty -echo; autoload -Uz compinit; compinit -u -d $PWD/.zcompdump; source <(xl completion zsh)"
-zpty -w z 'compadd() { local -a hits; builtin compadd -O hits "$@"; (( $#hits )) && print -rl -- "${hits[@]}" >>'$PWD'/hits; builtin compadd "$@" }'
-zpty -w z 'finish() { zle complete-word; : >'$PWD'/done }; zle -N finish; bindkey "^X" finish; : >'$PWD'/ready'
-for i in {1..100}; do [[ -e ready ]] && break; sleep 0.1; done
+zpty -b z zsh -d -i
+await() {
+  for i in {1..100}; do
+    while zpty -r -t z chunk; do out+=$chunk; done
+    [[ -e $ZDOTDIR/$1 ]] && return
+    sleep 0.1
+  done
+}
+await ready
 zpty -w -n z "$1"$'\x18'
-for i in {1..100}; do [[ -e done ]] && break; sleep 0.1; done
+await done
+if [[ -e $ZDOTDIR/hits ]]; then sort -u $ZDOTDIR/hits
+else print -u2 -r -- "zsh offered nothing; ready and done:" $ZDOTDIR/(ready|done)(N) "output: $out"; fi
 zpty -d z
-[[ -e hits ]] && sort -u hits
-rm -f hits ready done
+rm -f $ZDOTDIR/(hits|ready|done)(N)
 EOF
   zsh_offers() { zsh -f "$work/offers.zsh" "$1"; }
   cases zsh

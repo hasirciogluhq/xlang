@@ -147,7 +147,8 @@ fn usage() {
     println("")
     println("Prints the script that completes xl's commands, flags, scripts, packages and files in {}.", SHELLS)
     println("")
-    println("  bash         echo 'source <(xl completion bash)' >> ~/.bashrc")
+    // Not `source <(...)`: Bash 3.2, the one of macOS, reads nothing from it.
+    println("  bash         echo 'eval \"$(xl completion bash)\"' >> ~/.bashrc      (macOS: ~/.bash_profile)")
     println("  zsh          echo 'source <(xl completion zsh)' >> ~/.zshrc      (after compinit)")
     println("  fish         xl completion fish > ~/.config/fish/completions/xl.fish")
     println("  powershell   Add-Content $PROFILE 'xl completion powershell | Out-String | Invoke-Expression'")
