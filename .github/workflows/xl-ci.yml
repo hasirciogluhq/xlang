@@ -1,0 +1,86 @@
+name: xl-ci
+
+# A reusable workflow for any xlang project, program or library: installs the released xl, xlc and stdlib, fetches the packages of
+# xlang.lock and runs the tests on every runner. A project calls it with a file of a few lines, which `xl new --ci` writes
+# (xlang-docs/compiler/ci.md):
+#
+#   jobs:
+#     test:
+#       uses: hasirciogluhq/xlang/.github/workflows/xl-ci.yml@ci-v0
+#
+# The tag `ci-v0` follows the newest tested commit of this file and of xl-release.yml (ci-workflows.yml moves it).
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        description: "The commands that test the project, run in Bash with xl and xlc on PATH and XLC and XLANG_STD set"
+        type: string
+        default: xl test
+      # macos-off: no macOS runner by default for now, their queue is too long; a project adds "macos-15" or "macos-15-intel" itself.
+      runners:
+        description: "The runners, as a JSON array"
+        type: string
+        default: '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]'
+      working-directory:
+        description: "The directory of the project (the one holding xlang.toml)"
+        type: string
+        default: "."
+      ref:
+        description: "The commit, branch or tag to test (empty: the one the run is for)"
+        type: string
+        default: ""
+      xl-version:
+        description: "xl release tag (empty: the newest)"
+        type: string
+        default: ""
+      xlc-version:
+        description: "Compiler release tag (empty: the newest)"
+        type: string
+        default: ""
+      std-version:
+        description: "Stdlib release tag (empty: the newest)"
+        type: string
+        default: ""
+
+jobs:
+  test:
+    name: test (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - id: toolchain
+        uses: hasirciogluhq/xlang/.github/actions/toolchain@development
+        with:
+          xl-version: ${{ inputs.xl-version }}
+          xlc-version: ${{ inputs.xlc-version }}
+          std-version: ${{ inputs.std-version }}
+      - name: Environment
+        env:
+          XLC_BIN: ${{ steps.toolchain.outputs.xlc-bin }}
+          STD_DIR: ${{ steps.toolchain.outputs.std }}
+        run: |
+          echo "XLC=$XLC_BIN" >>"$GITHUB_ENV"
+          echo "XLANG_STD=$STD_DIR" >>"$GITHUB_ENV"
+      - name: Package cache
+        if: hashFiles(format('{0}/xlang.lock', inputs.working-directory)) != ''
+        uses: actions/cache@v6
+        with:
+          path: ${{ inputs.working-directory }}/.xlang/cache
+          key: xl-packages-${{ runner.os }}-${{ hashFiles(format('{0}/xlang.lock', inputs.working-directory)) }}
+      - name: Packages
+        run: if [ -f xlang.toml ]; then xl pkg install; fi
+      - name: Test
+        run: ${{ inputs.run }}

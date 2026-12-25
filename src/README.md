@@ -41,4 +41,5 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `fmt/line.xl` | one source line for the engine: the spacing within the code, the comment, the brackets |
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
 | `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
+| `new/ci.xl` | `--ci` of both: the GitHub workflows that call `.github/workflows/xl-ci.yml` and `xl-release.yml`, and the release-please files |
 | `self/command.xl` | `xl self-update` |

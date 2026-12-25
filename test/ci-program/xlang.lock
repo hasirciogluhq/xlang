@@ -1,0 +1,7 @@
+# xlang.lock: written by `xl pkg`; do not edit.
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-color"
+version = "v0.2.0"
+commit = "3b82e77599728fffc55c6edef7ff994d464b7b0c"
+source = "https://github.com/hasirciogluhq/xl-color.git"

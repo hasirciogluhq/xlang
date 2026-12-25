@@ -1,0 +1,9 @@
+from "std" import println
+from "line" import line
+from "version" import VERSION
+
+@entry
+fn main() -> i32 {
+    println("{}", line(VERSION))
+    return 0
+}

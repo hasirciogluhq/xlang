@@ -474,6 +474,26 @@ expect "init lib in the current directory" 0 "created library project"
 expect "init lib writes the files" 0 "files"
 inside "$work" "$xl" init
 expect "init over a project is E0740" 1 "already has an xlang.toml"
+inside "$work" "$xl" new shipped --ci
+expect "new --ci writes a main project" 0 "created executable project"
+out=$(cat "$work/shipped/.github/workflows/ci.yml")
+expect "new --ci tests on GitHub" 0 "xl-ci.yml@ci-v0"
+out=$(cat "$work/shipped/.github/workflows/release.yml")
+expect "new --ci releases the program" 0 "entry: src/main.xl"
+out=$(cat "$work/shipped/release-please-config.json")
+expect "a program's release starts as a draft" 0 '"draft": true'
+[ -f "$work/shipped/.release-please-manifest.json" ] && out="files" || out="missing files"
+expect "new --ci writes the version manifest" 0 "files"
+inside "$work" "$xl" new --ci shippedlib lib
+expect "new --ci writes a library" 0 "created library project"
+grep -q 'entry:' "$work/shippedlib/.github/workflows/release.yml" || grep -q '"draft"' "$work/shippedlib/release-please-config.json" && out="built" || out="tag only"
+expect "a library is released by its tag alone" 0 "tag only"
+inside "$work/fresh" "$xl" init --ci
+expect "init --ci adds the files to a project" 0 "releases of the program src/main.xl"
+inside "$work/mylib" "$xl" init --ci
+expect "init --ci adds the files to a library" 0 "releases of a library"
+inside "$work/fresh" "$xl" init --ci
+expect "init --ci overwrites nothing" 1 "already exists"
 
 # --- xl fmt: the formatter -------------------------------------------------------------------------------------------------------------------------
 mkdir -p "$work/fmtp"

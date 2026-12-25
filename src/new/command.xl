@@ -4,6 +4,9 @@
 //   xl new lib                 a library project in lib/
 //   xl init [main|lib]         the project in the current directory
 //
+// `--ci` also writes the files that test and release it on GitHub Actions (new/ci.xl); `xl init --ci` in a directory that already
+// has an xlang.toml writes only those.
+//
 // A main project gets xlang.toml (`[package] root = "src"` and the language edition), src/main.xl and .gitignore; a library gets
 // xlang.toml, src/lib.xl, src/index.xl (the import root re-exporting the modules, xlang-docs/compiler/packages.md) and .gitignore.
 // When the kind is not given and stdin is a terminal, xl asks; without a terminal (a script, CI) the kind is main.
@@ -11,6 +14,7 @@ from "std" import String, Vec, Option, print, println, format, files, stdin
 from "../core/problem" import Done, done, fail, finish
 from "../core/host" import join, joinS
 from "../core/store" import writeAtomic
+from "ci" import addCi, ciFree, ciNotes, writeCi
 
 /// The newest language edition (xlc docs/editions.md): a new project starts in it and keeps it when a later one appears.
 define EDITION = "2027-q1-merve"
@@ -43,9 +47,9 @@ fn validName(name: *String) -> bool {
 /// The usage error of a badly formed command line.
 fn badForm(inPlace: bool) -> Done {
     if inPlace {
-        return fail<bool>("E0740", String("`xl init` takes at most one kind"), String("use `xl init` or `xl init main|lib`"))
+        return fail<bool>("E0740", String("`xl init` takes at most one kind"), String("use `xl init [main|lib] [--ci]`"))
     }
-    return fail<bool>("E0740", String("`xl new` takes a name and an optional kind"), String("use `xl new <name> [main|lib]`, or `xl init` in the current directory"))
+    return fail<bool>("E0740", String("`xl new` takes a name and an optional kind"), String("use `xl new <name> [main|lib] [--ci]`, or `xl init` in the current directory"))
 }
 
 /// Asks for the kind on the terminal and reads one line. true for a library; an empty line or end-of-file is main.
@@ -66,8 +70,14 @@ fn askKind() -> bool {
     }
 }
 
-fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
+fn scaffold(cmd: *String, given: *Vec<String>) -> Done {
     local inPlace = cmd.equals("init")
+    local ci = false
+    local words = Vec<String>()
+    for a in given {
+        if a.equals("--ci") { ci = true } else { words.push(a.clone()) }
+    }
+    local args = &words
     local lib = false
     local pick = false           // the kind is not on the command line
     local name = String()
@@ -120,6 +130,7 @@ fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
     if inPlace { name = leaf(&cwd) }
     local manifest = join(&dir, "xlang.toml")
     if files.exists(&manifest) {
+        if inPlace && ci && args.isEmpty() { return addCi(&dir) }
         return fail<bool>("E0740", format("{} already has an xlang.toml", &dir), String("`xl new` starts a project; remove xlang.toml to start over in this directory"))
     }
     if pick {
@@ -132,6 +143,7 @@ fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
     if files.exists(&main) || files.exists(&libFile) || files.exists(&index) {
         return fail<bool>("E0740", String("src already has a main.xl, lib.xl or index.xl"), String("remove them, or start in another directory"))
     }
+    if ci { ciFree(&dir)? }
     local src = join(&dir, "src")
     if !files.makeDirAll(&src) {
         return fail<bool>("E0740", format("{} could not be created", &src), String("check the permissions of the directory"))
@@ -158,6 +170,10 @@ fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
         code.append("\")\n    return 0\n}\n")
         writeAtomic(&main, &code)?
     }
+    if ci {
+        local entry = String(lib ? "" : "src/main.xl")
+        writeCi(&dir, &entry)?
+    }
     local kind = String("executable")
     if lib { kind = String("library") }
     println("created {} project in {}", &kind, &dir)
@@ -168,5 +184,6 @@ fn scaffold(cmd: *String, args: *Vec<String>) -> Done {
     } else {
         println("next: cd {} && xl run", &name)
     }
+    if ci { ciNotes() }
     return done()
 }
