@@ -45,11 +45,11 @@ Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The ins
 <!-- x-release-please-start-version -->
 
 ```bash
-curl -fsSL https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.13/install.sh | bash
+curl -fsSL https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.14/install.sh | bash
 ```
 
 ```powershell
-irm https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.13/install.ps1 | iex   # Windows
+irm https://github.com/hasirciogluhq/xlang/releases/download/v1.0.0-rc.14/install.ps1 | iex   # Windows
 ```
 
 <!-- x-release-please-end -->
