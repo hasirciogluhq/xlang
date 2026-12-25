@@ -508,6 +508,8 @@ inside "$work" "$xl" init lib
 expect "init lib in the current directory" 0 "created library project"
 [ -f "$work/src/lib.xl" ] && [ -f "$work/src/index.xl" ] && out="files" || out="missing files"
 expect "init lib writes the files" 0 "files"
+out=$(cat "$work/xlang.toml")
+expect "init names the project after its directory" 0 "name = \"$(basename "$work")\""
 inside "$work" "$xl" init
 expect "init over a project is E0740" 1 "already has an xlang.toml"
 inside "$work" "$xl" new shipped --ci

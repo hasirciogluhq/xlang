@@ -30,9 +30,11 @@ fn kindArg(a: *String) -> i32 {
     return 0
 }
 
-/// The last path segment: the project name of `xl init` is the directory it runs in.
+/// The last path segment: the project name of `xl init` is the directory it runs in. Windows gives that path with `\`.
 fn leaf(path: *String) -> String {
-    local at = path.findLast("/")
+    local slash = path.findLast("/")
+    local back = path.findLast("\\")
+    local at = back > slash ? back : slash
     if at < 0 { return path.clone() }
     return path.slice(at as usize + 1, path.length() - at as usize - 1)
 }
