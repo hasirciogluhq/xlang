@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-rc.15](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.14...v1.0.0-rc.15) (2026-12-25)
+
+
+### Features
+
+* **build:** show the packages and the stage being compiled ([64a2954](https://github.com/hasirciogluhq/xlang/commit/64a295489c347d53933d7ec0101c423077db4d46))
+
 ## [1.0.0-rc.14](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.13...v1.0.0-rc.14) (2026-12-25)
 
 
