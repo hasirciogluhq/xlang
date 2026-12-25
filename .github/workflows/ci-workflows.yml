@@ -41,7 +41,6 @@ jobs:
       entry: src/main.xl
       name: ci-program
       working-directory: test/ci-program
-      # macos-off: the archives for macOS are built, since that needs no macOS runner, but nothing runs them.
       targets: linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64
       flags: |
         -O2
@@ -57,6 +56,7 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: linux_amd64 }
           - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+          - { runner: macos-15, target: darwin_arm64 }
           - { runner: windows-2025, target: windows_amd64 }
     steps:
       - uses: actions/download-artifact@v8

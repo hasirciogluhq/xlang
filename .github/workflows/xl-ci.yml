@@ -17,7 +17,8 @@ on:
         description: "The commands that test the project, run in Bash with xl and xlc on PATH and XLC and XLANG_STD set"
         type: string
         default: xl test
-      # macos-off: no macOS runner by default for now, their queue is too long; a project adds "macos-15" or "macos-15-intel" itself.
+      # No macOS runner by default: an account gets few of them at once, and most projects hold no code of their own per OS. A project
+      # that does adds "macos-15" (Apple silicon) or "macos-15-intel".
       runners:
         description: "The runners, as a JSON array"
         type: string

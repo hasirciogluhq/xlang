@@ -142,7 +142,6 @@ Not in the order above; each can go in between.
 
 | Item | Why | Where | Depends on | State |
 | --- | --- | --- | --- | --- |
-| macOS in CI, and macOS binaries | both are off because the runners' queue is too long; the last compiler for a Mac is rc.18, and newer macOS code is only type-checked | every repository with a `macos-off` mark in `.github` | runner capacity | waiting |
 | Const generics | types with a number as a parameter, such as `Matrix<4, 4>` | xlc | nothing | planned |
 | Cortex-M0 and Cortex-M33 | the compiler supports Cortex-M3, M4 and M7 only | xlc | nothing | planned |
 | Open VSX | editors built on VS Code, such as VSCodium and Cursor, install from there | xl-vscode | an account with the namespace; the publishing job exists | waiting |

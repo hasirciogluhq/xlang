@@ -35,12 +35,10 @@ on:
         description: "The name of the executable and of the archives (empty: the repository's name)"
         type: string
         default: ""
-      # macos-off: darwin-arm64 and darwin-amd64 are not in the default for now; a project that adds them gets them, no macOS runner
-      # is needed.
       targets:
         description: "Space-separated: linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64"
         type: string
-        default: "linux-amd64 linux-arm64 windows-amd64"
+        default: "linux-amd64 linux-arm64 windows-amd64 darwin-amd64 darwin-arm64"
       flags:
         description: "Flags of `xl build`, one argument per line; {version} stands for the version without its v"
         type: string
