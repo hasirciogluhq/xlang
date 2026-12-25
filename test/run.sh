@@ -287,6 +287,22 @@ expect "pkg install after a raise" 0 ""
 in_app run
 expect "the project's requirement wins" 0 "twice=22 answer=11"
 
+# A package whose name is a repository path: its tests import it, and what it depends on, as its users do.
+self="$work/self"
+mkdir -p "$self/src" "$self/test"
+printf '[package]\nname = "example.com/t/self"\nroot = "src"\n\n[dependencies]\n"example.com/t/b" = { version = "v0.1.0", source = "%s" }\n' "$(native "$repos/b")" >"$self/xlang.toml"
+printf 'export * from "sub"\n' >"$self/src/index.xl"
+printf 'from "example.com/t/b" import twice\nexport fn four() -> i32 { return twice() + 2 }\n' >"$self/src/sub.xl"
+cat >"$self/test/self.test.xl" <<'EOF'
+from "example.com/t/self" import four
+from "example.com/t/self/sub" import four as same
+@entry fn main() -> i32 { return four() == 4 && same() == 4 ? 0 : 1 }
+EOF
+inside "$self" "$xl" pkg install
+expect "pkg install of a package that names itself" 0 ""
+inside "$self" "$xl" test --no-color
+expect "a package's test imports it by its name" 0 "1 passed"
+
 # xlang.local.toml points a at a checkout and adds a flag.
 mkdir -p "$work/a-local"
 printf 'export fn answer() -> i32 { return 5 }\n' >"$work/a-local/index.xl"
