@@ -510,6 +510,84 @@ out=$(printf 'fn  h( ) {\nreturn 0\n}\n' | "$xl" fmt --stdin)
 code=$?
 set -e
 expect "fmt stdin" 0 "fn h() {"
+# Code in the usual style comes back byte for byte: the space before a bracket, aligned comments, lines that go on with a statement,
+# directives, contract clauses, empty bodies.
+cat >"$work/fmtp/kept.xl" <<'EOF'
+from "std" import println,
+    String
+
+const A: [i32; 3] = [1, 2, 3]
+define SHORT = 5          // aligned
+define LONGER_NAME = 2    // with this one
+                          // and this line
+
+struct P {
+    x: i32               // one
+    name: *u8            // two
+    f: fn(i32) -> i32
+    y: i32               // three
+}
+
+#if os == "windows"
+fn pick(a: u64, b: u32) -> u64 {
+#else
+fn pick(b: u32, a: u64) -> u64 {
+#endif
+    local half = (a + 1) / (b as u64)
+    if a == 0 || (b == 1 && a > 2)
+        || half == 3 {
+        return 0
+    }
+    for x in [1, 2] { half += *x as u64 }
+    for ; ; half++ { break }
+#ifdef DEBUG
+    println("}")
+#endif
+    return a > 1 ? half :
+        b == 2 ? 1 : 2
+}
+
+fn root(n: u32) -> u32
+    requires n < 100
+{
+    local text = String("a")
+        // a comment before the call
+        .clone()
+    run(|x| {
+        call(x,
+             text)
+    })
+    switch n {
+        case 1, 2,
+             3 { }
+        default {}
+    }
+    return n
+}
+EOF
+run "$xl" fmt --diff "$work/fmtp/kept.xl"
+[ -z "$out" ] && out="unchanged"
+expect "fmt leaves code in the usual style alone" 0 "unchanged"
+# Code at another indent moves as a whole, comments and continued lines included.
+cat >"$work/fmtp/wide.xl" <<'EOF'
+fn f() {
+        local a=1          // one
+        local bcd = [1,2]  // two
+        call(a,
+             bcd)
+        }
+EOF
+cat >"$work/fmtp/want.xl" <<'EOF'
+fn f() {
+    local a=1           // one
+    local bcd = [1, 2]  // two
+    call(a,
+         bcd)
+}
+EOF
+inside "$work/fmtp" "$xl" fmt wide.xl
+out=$(diff "$work/fmtp/want.xl" "$work/fmtp/wide.xl") && out="same"
+expect "fmt moves comments and continued lines with their code" 0 "same"
 mkdir -p "$work/fmtc"
 printf '[fmt]\nindent = 2\n' >"$work/fmtc/xlang.toml"
 cat >"$work/fmtc/c.xl" <<'EOF'

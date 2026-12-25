@@ -37,7 +37,8 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `build/command.xl` | `xl check|build|run|env` |
 | `build/test.xl` | `xl test`: selecting `*.test.xl` files, building and running them several at a time, the report |
 | `build/inline.xl` | `xl test`, inline part: each program root (`index.xl`, `main.xl`) built with `xlc --test`, run with `--format=json`, each result printed as its line arrives, a crashed run restarted after the test it died in |
-| `fmt/format.xl` | the formatter's engine: a token-level relayout of one file (indent by brace depth, collapsed whitespace and blank lines, comments kept in place) |
+| `fmt/format.xl` | the formatter's engine: the indent of each line (blocks, lines that go on with a statement, `#if` branches), the columns of comments, blank lines |
+| `fmt/line.xl` | one source line for the engine: the spacing within the code, the comment, the brackets |
 | `fmt/command.xl` | `xl fmt`: the files, `--check`, `--diff`, `--stdin`, `--indent`, and the `[fmt]` table of xlang.toml |
 | `new/command.xl` | `xl new` and `xl init`: a scaffolded project (xlang.toml with `[package] root = "src"` and the newest `edition`, `src/main.xl` or `src/lib.xl` + `src/index.xl`, `.gitignore`); the kind is asked on a terminal, `main` without one |
 | `self/command.xl` | `xl self-update` |

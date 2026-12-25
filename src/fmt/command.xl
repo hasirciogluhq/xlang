@@ -10,9 +10,9 @@
 // The settings live in the `[fmt]` table of the project's xlang.toml and are forward compatible:
 // unknown keys and tables are ignored, and a missing file or table means the defaults.
 //
-// What a format does (fmt/format.xl): every line is written at its brace depth, runs of inner
-// whitespace collapse to one space, blank lines collapse to one, and comments stay on their lines.
-// Operator spacing is the author's and long lines are not reflowed; a format never adds, drops or
+// What a format does (fmt/format.xl): statements are written at the depth of their block and the
+// lines that go on with one move with it, runs of inner whitespace and blank lines collapse to one,
+// and comments stay on their lines and in their columns. Operator spacing is the author's and long lines are not reflowed; a format never adds, drops or
 // reorders a token, so it is safe on code that does not compile yet.
 from "std" import String, Vec, Option, Result, print, println, format, files, fsReadAllString, stdin, split, trim
 from "../core/problem" import fail, finish, report

@@ -1,188 +1,222 @@
-// The formatter's engine: a token-level relayout of one source file. Every line is written at its
-// brace depth, runs of inner whitespace collapse to one space, blank lines collapse to one, and
-// `//` comments stay on their lines with their text verbatim. Nothing else moves: operator spacing
-// is the author's, long lines are not reflowed, and no token is added, dropped or reordered — the
-// output of one pass is stable, so `xl fmt` twice is `xl fmt` once.
+// The formatter's engine: a relayout of one source file, line by line. No token is added, dropped or reordered and no line is broken
+// or joined; the spacing within a line is fmt/line.xl. This file decides the indent of each line and the column of its comment:
 //
-// The scan is line-based because the language makes that safe: the only comment is the `//` line
-// comment, and string and character literals never span a line break (xlc lexer: strings.xl
-// "may not span a line break"). One line is one scan; only the brace depth crosses lines.
-from "std" import String, split
+//   - A statement is written at the depth of its block. A bracket that ends its line opens a block, whatever its kind, and the
+//     brackets before it on that line add no depth (`run(fn() {`).
+//   - A line that goes on with the statement above it (inside a bracket with text after it, after or before an operator) moves with
+//     that statement, so what the author aligned stays aligned; it is deeper than the statement,
+//     except for a closing bracket and a contract clause, which can be as deep.
+//   - A directive in the first column stays there, and each branch of an `#if` starts at the depth of the `#if`.
+//   - Comments behind code that share a column keep sharing one, with the space they had after the longest line.
+//   - Blank lines collapse to one.
+//
+// The output of a pass is stable: `xl fmt` twice is `xl fmt` once.
+from "std" import String, Vec, split, startsWith
+import Line, opens, closes, columnAfter from "line"
 
-/// true when `c` opens a scope: a block, a call or an index.
-fn opens(c: u8) -> bool {
-    return c == b'{' || c == b'(' || c == b'['
+/// An open bracket, or the file itself. `was` is an indent in the source, `now` the one it gets.
+struct Open {
+    block: bool     // it ended its line: the lines in it are statements
+    was: i32        // the line it is on
+    now: i32
+    outerWas: i32   // the statement that line belongs to
+    outerNow: i32
+    settled: bool   // `now` is the indent of the block
+    empty: bool     // no statement yet
+    stmtWas: i32    // the current statement in the block
+    stmtNow: i32
 }
 
-/// true when `c` closes one.
-fn closes(c: u8) -> bool {
-    return c == b'}' || c == b')' || c == b']'
+/// A line with its place in the output.
+class Placed {
+    line: *Line
+    indent: i32
+    gap: bool           // a blank line goes before it
+    hangs: bool         // a comment alone on its line, under the comment of the line above
+    column: i32         // of a comment that follows code or hangs
+
+    fn init(self, line: *Line, indent: i32, gap: bool) {
+        self.line = line
+        self.indent = indent
+        self.gap = gap
+        self.hangs = false
+        self.column = 0
+    }
+
+    fn trailing(self) -> bool { return self.line.hasComment && self.line.code.length() > 0 }
 }
 
-/// One raw line split the way the formatter sees it.
-class Line {
-    code: String          // the code with inner whitespace collapsed; empty on a blank or comment-only line
-    comment: String       // the text after `//`, verbatim; empty when there is none
-    hasComment: bool
-    startsCloser: bool    // the first code byte is `}`, `)` or `]`: the line sits at the depth it closes
-    net: i32              // opens minus closes in the code
+/// Follows the brackets and statements of a file and gives each line its indent.
+class Layout {
+    width: i32
+    open: Vec<Open>
+    branches: Vec<Vec<Open>>    // `open` at each `#if` that is not closed
+    unfinished: bool            // the last code line goes on in the next one
+    names: bool                 // it does so in the list of an import or a `case`
+
+    fn init(self, width: i32) {
+        self.width = width
+        self.open = Vec<Open>()
+        self.open.push(Open { block: true, was: -width, now: -width, outerWas: -width, outerNow: -width, settled: true, empty: true, stmtWas: 0, stmtNow: 0 })
+        self.branches = Vec<Vec<Open>>()
+        self.unfinished = false
+        self.names = false
+    }
+
+    /// The innermost block.
+    fn block(self) -> *Open {
+        local i = self.open.length() - 1
+        while !self.open.get(i).block { i-- }
+        return self.open.get(i)
+    }
+
+    /// The bracket can sit on a line that goes on with a statement (`if a &&` / `b {`): its block then belongs to the statement or to
+    /// that line, whichever is nearer to where the author put `at`, the source indent of the block.
+    fn settle(self, b: *Open, at: i32) {
+        if b.settled { return }
+        b.settled = true
+        if distance(at, b.outerWas) <= distance(at, b.was) { b.now = b.outerNow }
+    }
+
+    /// The indent of `line`. `leads`: a comment before a line that goes on with a statement.
+    fn indentOf(self, line: *Line, leads: bool) -> i32 {
+        if line.directive() && line.indent == 0 { return 0 }
+        local top = self.open.last()
+        if line.startsWithCloser() && top.block && self.open.length() > 1 {
+            self.settle(top, line.indent)
+            return top.now
+        }
+        local b = self.block()
+        local clause = line.contract() && !b.empty
+        if !top.block || self.unfinished || leads || clause || line.startsInside() {
+            local moved = line.indent + b.stmtNow - b.stmtWas
+            if moved > b.stmtNow { return moved }
+            // The invariant of a class is a member, next to the others.
+            return clause || line.startsWithCloser() ? b.stmtNow : b.stmtNow + self.width
+        }
+        self.settle(b, line.indent - self.width)
+        local to = b.now + self.width
+        if line.code.length() > 0 && !line.directive() {
+            b.empty = false
+            b.stmtWas = line.indent
+            b.stmtNow = to
+        }
+        return to
+    }
+
+    /// Goes past the code of `line`, which was given `indent`.
+    fn pass(self, line: *Line, indent: i32) {
+        if line.code.length() == 0 { return }
+        local code = line.code.asStr()
+        if line.directive() {
+            if startsWith(code, "#if") {
+                self.branches.push(self.open.clone())
+            } else if self.branches.length() > 0 {
+                if startsWith(code, "#el") { self.open = self.branches.last().clone() }
+                else if startsWith(code, "#endif") { self.branches.pop() }
+            }
+            return
+        }
+        local brackets = line.brackets.asStr()
+        for c, i in brackets {
+            if closes(c) {
+                if self.open.length() > 1 { self.open.pop() }
+                continue
+            }
+            local b = self.block()
+            self.open.push(Open {
+                block: i + 1 == brackets.len && opens(line.last()),
+                was: line.indent, now: indent, outerWas: b.stmtWas, outerNow: b.stmtNow, settled: false, empty: true,
+                stmtWas: line.indent, stmtNow: indent
+            })
+        }
+        // `from "m" import a,` and `case A,` go on; elsewhere in a block a comma ends an item.
+        self.names = line.last() == b',' && (self.names || self.open.length() == 1 || startsWith(code, "case "))
+        self.unfinished = self.names || line.endsOpen()
+    }
 }
 
-/// Walks one raw line into `out`. Spaces and tabs outside a literal collapse to one space, which is
-/// dropped before `,` `;` `)` `]` and right after `(` `[`, and forced after `,` `;` and around a
-/// brace. Literals and comment text are copied verbatim.
-fn scanLine(raw: *String, out: *Line) {
-    // A CR from a CRLF file is not part of the line; a literal never spans lines, so a trailing CR
-    // is never inside one.
-    local l = raw.clone()
-    if l.length() > 0 && l.asStr()[l.length() - 1] == 13 { l = raw.slice(0, raw.length() - 1) }
-    local s = l.asStr()
-    local k: usize = 0
-    while k < s.len && (s[k] == b' ' || s[k] == 9) { k++ }
-    if k < s.len { out.startsCloser = closes(s[k]) }
-    local pending = false        // one collapsed space waits before the next code byte
-    local inStr = false
-    local inChr = false
-    local i: usize = k
-    while i < s.len {
-        local c = s[i]
-        if inStr {
-            out.code.push(c)
-            if c == b'\\' && i + 1 < s.len {
-                i++
-                out.code.push(s[i])
-            } else if c == b'"' {
-                inStr = false
+fn distance(a: i32, b: i32) -> i32 { return a > b ? a - b : b - a }
+
+/// Gives the comments behind code their columns. The ones that share a column up to the next blank line are a group; lines without
+/// such a comment do not end it.
+fn alignComments(lines: *Vec<Placed>, width: i32) {
+    local i: usize = 0
+    while i < lines.length() {
+        if !lines.get(i).trailing() {
+            i++
+            continue
+        }
+        local at = lines.get(i).line.commentAt
+        local was: i32 = 0      // the longest code of the group, in the source and in the output
+        local now: i32 = 0
+        local j = i
+        while j < lines.length() && (j == i || !lines.get(j).gap) {
+            local p = lines.get(j)
+            if p.trailing() {
+                if p.line.commentAt != at { break }
+                local end = columnAfter(p.line.code.asStr(), p.indent, width)
+                if p.line.end > was { was = p.line.end }
+                if end > now { now = end }
             }
-            i++
-            continue
+            j++
         }
-        if inChr {
-            out.code.push(c)
-            if c == b'\\' && i + 1 < s.len {
-                i++
-                out.code.push(s[i])
-            } else if c == b'\'' {
-                inChr = false
-            }
-            i++
-            continue
-        }
-        if c == b'/' && i + 1 < s.len && s[i + 1] == b'/' {
-            out.hasComment = true
-            out.comment = l.slice(i + 2, s.len - i - 2)
-            break
-        }
-        if c == b'"' {
-            if pending {
-                out.code.push(b' ')
-                pending = false
-            }
-            inStr = true
-            out.code.push(c)
-            i++
-            continue
-        }
-        if c == b'\'' {
-            if pending {
-                out.code.push(b' ')
-                pending = false
-            }
-            inChr = true
-            out.code.push(c)
-            i++
-            continue
-        }
-        if c == b' ' || c == 9 {
-            pending = out.code.length() > 0
-            i++
-            continue
-        }
-        if c == b'}' {
-            // one space before a brace that follows code: `a+i}` becomes `a+i }`; `{}` stays tight
-            local n = out.code.length()
-            if n > 0 {
-                local prev = out.code.asStr()[n - 1]
-                if prev != b'(' && prev != b'[' && prev != b'{' { out.code.push(b' ') }
-            }
-            pending = false
-            out.net -= 1
-            out.code.push(c)
-            i++
-            continue
-        }
-        if closes(c) {
-            pending = false
-            out.net -= 1
-            out.code.push(c)
-            i++
-            continue
-        }
-        if c == b'{' || c == b'(' || c == b'[' {
-            // one space before an opening brace that follows code: `){` becomes `) {`; none after
-            // `(`, `[` or another `{` (`{}` stays tight)
-            local n = out.code.length()
-            if c == b'{' && n > 0 {
-                local prev = out.code.asStr()[n - 1]
-                if prev != b'(' && prev != b'[' && prev != b'{' { out.code.push(b' ') }
-            }
-            out.net += 1
-            out.code.push(c)
-            i++
-            continue
-        }
-        if c == b',' || c == b';' {
-            pending = false
-            out.code.push(c)
-            pending = true       // one space after, unless a closer takes it back
-            i++
-            continue
-        }
-        if pending {
-            local n = out.code.length()
-            if n > 0 {
-                local prev = out.code.asStr()[n - 1]
-                if prev != b'(' && prev != b'[' { out.code.push(b' ') }
-            }
-            pending = false
-        }
-        out.code.push(c)
-        i++
+        local space = at > was ? at - was : 1
+        for k in i..j { lines.get(k).column = now + space }
+        i = j
     }
 }
 
 /// The formatted text of `text` at an indent width of `width` spaces.
 export fn formatText(text: *String, width: i32) -> String {
-    local out = String()
-    local depth: i32 = 0
-    local blankPending = false
-    local started = false
-    for raw in split(text.asStr(), "\n") {
-        local ln = Line()
-        scanLine(raw, &ln)
-        if ln.code.length() == 0 && !ln.hasComment {
-            // A blank line is remembered, not written: at most one between two code lines, none at
-            // the start or the end of the file.
-            if started { blankPending = true }
+    local source = Vec<Line>()
+    for raw in split(text.asStr(), "\n") { source.push(Line(raw.asStr(), width)) }
+
+    local layout = Layout(width)
+    local lines = Vec<Placed>()
+    local gap = false
+    for line, i in source {
+        if line.blank() {
+            gap = lines.length() > 0
             continue
         }
-        local at = depth
-        if ln.startsCloser { at -= 1 }
-        if at < 0 { at = 0 }
-        if blankPending && started { out.push(10) }
-        blankPending = false
-        started = true
-        local pad = at * width
-        for i in 0..pad { out.push(b' ') }
-        out.append(&ln.code)
-        if ln.hasComment {
-            if ln.code.length() > 0 { out.append(" ") }
-            out.append("//")
-            out.append(&ln.comment)
+        local alone = line.code.length() == 0
+        local leads = false
+        if alone {
+            local next = i + 1
+            while next < source.length() && source.get(next).code.length() == 0 { next++ }
+            leads = next < source.length() && source.get(next).startsInside()
         }
-        out.push(10)
-        depth += ln.net
-        if depth < 0 { depth = 0 }
+        local hangs = false
+        if alone && !gap && lines.length() > 0 {
+            local above = lines.last()
+            hangs = (above.trailing() || above.hangs) && above.line.commentAt == line.commentAt
+        }
+        // A comment that is under another one and also where its own line puts it is on its own.
+        local indent = hangs ? layout.block().now + width : layout.indentOf(line, leads)
+        if hangs && indent == line.indent { hangs = false }
+        layout.pass(line, indent)
+        local p = Placed(line, indent, gap)
+        p.hangs = hangs
+        lines.push(p)
+        gap = false
+    }
+    alignComments(&lines, width)
+
+    local out = String()
+    for p in lines {
+        if p.gap { out.push(b'\n') }
+        local at = p.hangs ? p.column : p.indent
+        for k in 0..at { out.push(b' ') }
+        out.append(&p.line.code)
+        if p.trailing() {
+            for k in columnAfter(p.line.code.asStr(), p.indent, width)..p.column { out.push(b' ') }
+        }
+        if p.line.hasComment {
+            out.append("//")
+            out.append(&p.line.comment)
+        }
+        out.push(b'\n')
     }
     return out
 }
