@@ -1,0 +1,35 @@
+// "Did you mean": the known name closest to a mistyped one, by the Levenshtein distance
+// (https://en.wikipedia.org/wiki/Levenshtein_distance), the number of characters to insert, delete or replace.
+from "std" import String, Vec
+
+fn distance(a: *String, b: *String) -> usize {
+    // One row of the table: row[j] is the distance of the part of `a` read so far to the first j characters of `b`.
+    local row: Vec<usize> = Vec<usize>()
+    for j in 0..b.length() + 1 { row.push(j) }
+    for i in 0..a.length() {
+        local diagonal = *row.get(0)
+        row.set(0, i + 1)
+        for j in 0..b.length() {
+            local best = diagonal + (a.at(i) == b.at(j) ? 0 : 1)
+            diagonal = *row.get(j + 1)
+            if diagonal + 1 < best { best = diagonal + 1 }
+            if *row.get(j) + 1 < best { best = *row.get(j) + 1 }
+            row.set(j + 1, best)
+        }
+    }
+    return *row.last()
+}
+
+/// The entry of `names` closest to `name`, or an empty String when none is close: at most a third of the letters may differ.
+export fn nearest(name: *String, names: *Vec<String>) -> String {
+    local out = String()
+    local best = name.length() / 3 + 2
+    for n in names {
+        local d = distance(name, n)
+        if d < best && d < n.length() {
+            best = d
+            out = n.clone()
+        }
+    }
+    return out
+}

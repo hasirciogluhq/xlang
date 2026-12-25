@@ -10,6 +10,8 @@ export class Line {
     program: String
     args: Vec<String>
     dir: String           // working directory; empty for the current one
+    names: Vec<String>    // variables set with `env`, and their values
+    values: Vec<String>
 
     fn init(self, program: str) {
         self.program = String(program)
@@ -30,9 +32,16 @@ export class Line {
         return self
     }
 
+    /// Sets a variable for the child, over the environment it inherits.
+    fn env(self, name: str, value: *String) {
+        self.names.push(String(name))
+        self.values.push(value.clone())
+    }
+
     fn command(self) -> Command {
         local c = Command(self.program.clone())
         for a in self.args { c.arg(a.clone()) }
+        for n, i in self.names { c.env(n.clone(), self.values.get(i).clone()) }
         if self.dir.length() > 0 { c.cwd(self.dir.clone()) }
         if self.program.equals("git") { c.env(String("GIT_TERMINAL_PROMPT"), String("0")) }
         return c

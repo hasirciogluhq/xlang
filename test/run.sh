@@ -475,6 +475,40 @@ expect "init lib writes the files" 0 "files"
 inside "$work" "$xl" init
 expect "init over a project is E0740" 1 "already has an xlang.toml"
 
+# --- xl task: the [scripts] of xlang.toml ------------------------------------------------------------------------------------------
+tasks="$work/tasks"
+mkdir -p "$tasks/sub"
+inside / "$xl" task
+expect "task outside a project is E0740" 1 "no xlang.toml"
+{
+  printf '[scripts]   # the commands of the project\n'
+  printf 'args = '"'"'"%s" "from the script"'"'"'\n' "$(native "$work/hello/hello$EXE")"
+  printf 'both = "echo first&& echo second"\nstop = "exit 7"\nhere = "echo in > where.txt"\n'
+  printf '[other]\nnot-a-script = 1\n'
+} >"$tasks/xlang.toml"
+inside "$tasks/sub" "$xl" task
+expect "task lists the scripts" 0 "both  echo first&& echo second"
+[[ "$out" == *not-a-script* ]] && out="listed" || out="left out"
+expect "task leaves other tables alone" 0 "left out"
+inside "$tasks/sub" "$xl" task args "two words" 'a"b' '%PATH%' "it's"
+expect "task passes arguments and the status" 5 "arg 1 = from the script"
+expect "task keeps an argument with a blank whole" 5 "arg 2 = two words"
+expect "task keeps a quote" 5 'arg 3 = a"b'
+expect "task expands nothing in an argument" 5 "arg 4 = %PATH%"
+expect "task keeps an apostrophe" 5 "arg 5 = it's"
+inside "$tasks/sub" "$xl" task both
+expect "task runs a command line of the shell" 0 "second"
+inside "$tasks/sub" "$xl" task stop
+expect "task returns the status of the script" 7 ""
+inside "$tasks/sub" "$xl" task here
+[ -f "$tasks/where.txt" ] && out="root" || out="elsewhere"
+expect "task runs in the project root" 0 "root"
+inside "$tasks" "$xl" task bth
+expect "task suggests a name" 1 "did you mean \`both\`?"
+printf '[scripts]\nbroken = 5\n' >"$tasks/xlang.toml"
+inside "$tasks" "$xl" task
+expect "a script that is no string is E0740" 1 "xlang.toml:2"
+
 # --- xl fmt: the formatter -------------------------------------------------------------------------------------------------------------------------
 mkdir -p "$work/fmtp"
 cat >"$work/fmtp/a.xl" <<'EOF'
