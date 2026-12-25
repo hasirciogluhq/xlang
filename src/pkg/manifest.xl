@@ -54,14 +54,14 @@ export class Dep {
     fn value(self) -> String {
         if self.onDisk() {
             local p = quote(&self.path)
-            return format("{ path = {} }", &p)
+            return format("{{ path = {} }}", &p)
         }
         local v = quote(&self.ref)
         if self.source.length() == 0 {
-            return self.kind.equals("version") ? v : format("{ {} = {} }", &self.kind, &v)
+            return self.kind.equals("version") ? v : format("{{ {} = {} }}", &self.kind, &v)
         }
         local s = quote(&self.source)
-        return format("{ {} = {}, source = {} }", &self.kind, &v, &s)
+        return format("{{ {} = {}, source = {} }}",&self.kind, &v, &s)
     }
 
     fn clone(self) -> Dep {
