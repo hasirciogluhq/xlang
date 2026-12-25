@@ -53,7 +53,8 @@ export fn cloneTag(url: *String, tag: *String, dir: *String) -> Result<String, P
     local clone = Line("git")
     clone.add("-c").add("advice.detachedHead=false").add("clone").add("--quiet").add("--depth").add("1")
     clone.add("--branch").addS(tag).addS(url).addS(dir)
-    capture(&clone, "E0744")?
+    // Bound to a name on purpose, here and below: xlc rc.19 frees the value of a bare `f()?` statement twice.
+    local cloned = capture(&clone, "E0744")?
     return headOf(dir)
 }
 
@@ -84,12 +85,12 @@ export fn remoteBranch(url: *String, branch: *String) -> Result<String, Problem>
 export fn cloneCommit(url: *String, commit: *String, dir: *String) -> Result<String, Problem> {
     local init = Line("git")
     init.add("init").add("--quiet").addS(dir)
-    capture(&init, "E0744")?
+    local created = capture(&init, "E0744")?
     local fetch = Line("git")
     fetch.add("-C").addS(dir).add("fetch").add("--quiet").add("--depth").add("1").addS(url).addS(commit)
-    capture(&fetch, "E0744")?
+    local fetched = capture(&fetch, "E0744")?
     local checkout = Line("git")
     checkout.add("-C").addS(dir).add("-c").add("advice.detachedHead=false").add("checkout").add("--quiet").add("FETCH_HEAD")
-    capture(&checkout, "E0744")?
+    local switched = capture(&checkout, "E0744")?
     return headOf(dir)
 }
