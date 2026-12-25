@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.0.0-rc.13](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.12...v1.0.0-rc.13) (2026-12-25)
+
+
+### Features
+
+* **completion:** xl completion for bash, zsh, fish and PowerShell ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **install:** xl install and xl uninstall for programs from git ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **new:** a new project starts with an inline test ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **pkg:** a package's tests and examples import it by its own name ([6fbc1a2](https://github.com/hasirciogluhq/xlang/commit/6fbc1a22d345816f50ed70af0fcc227d975909b1))
+* **pkg:** xl pkg tree and xl pkg outdated ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **task:** xl task runs the [scripts] of xlang.toml ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **watch:** xl watch runs, builds, checks or tests again when a source changes ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+
+
+### Bug Fixes
+
+* **new:** `xl init` on Windows names the project after its directory, not the whole path ([0d71467](https://github.com/hasirciogluhq/xlang/commit/0d7146735814ffd9bac82263e237ae4509833c82))
+* **pkg:** do not free the output of git twice ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **pkg:** write entries with a source, a branch or a rev again ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+* **uninstall:** uninstall.sh stopped when a kind of release was not installed ([b22d832](https://github.com/hasirciogluhq/xlang/commit/b22d8328e79699db046369c0702d234e4412eac4))
+
 ## [1.0.0-rc.12](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.11...v1.0.0-rc.12) (2026-12-25)
 
 
