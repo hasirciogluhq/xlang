@@ -9,18 +9,21 @@
 // pattern every test file under the current directory runs. Directories named `build` or `node_modules`, or starting with `.`,
 // are not searched. `-x` drops the files a pattern selects.
 //
-// Files build and run `--jobs` at a time (default: one per CPU), each in its own temporary directory, so their object caches
-// never race. A file's output (the compiler's diagnostics, then the program's output) goes to a log and is printed under its
-// result in file order, so parallel runs never interleave; `--quiet` prints it only for a failure. `--fail-fast` stops at the
-// first failure and ends the files still running. Any other flag goes to xlc for every file, as in `xl build`.
+// Files build and run `--jobs` at a time (default: one per CPU), each into its own temporary directory, and share the build cache
+// (build/cache.xl; `--no-cache` turns it off), which several compilers may use at once. A file's output (the compiler's
+// diagnostics, then the program's output) goes to a log and is printed under its result in file order, so parallel runs never
+// interleave; `--quiet` prints it only for a failure. `--fail-fast` stops at the first failure and ends the files still running.
+// Any other flag goes to xlc for every file, as in `xl build`.
 from "std" import String, Vec, Option, Result, println, print, format, split, replaceAll, fsReadAllString, files, sysClockNanos, cpuCount
 from "std/os/process" import Command, Stdio, ExitStatus
 from "std/io/dir" import fsListDir, DirEntry
 from "../core/problem" import Problem, fail
 from "../core/host" import join, joinS, variable, exe
 from "../core/proc" import Line
-from "command" import Request, takesValue, compileLine, scratchDir, exitOf
+from "command" import Request, compileLine, exitOf
+from "flags" import takesValue
 from "inline" import InlineStyle, inlineRoots, runInline
+from "scratch" import scratchDir
 
 define SUFFIX = ".test.xl"
 define LIST_MAX = 4096           // entries read from one directory
@@ -132,6 +135,8 @@ fn optionsOf(args: *Vec<String>) -> Result<Options, Problem> {
             o.failFast = true
         } else if a.equals("--no-color") {
             o.color = false
+        } else if a.equals("--no-cache") {
+            o.request.noCache = true
         } else if a.startsWith("--std=") {
             o.request.std = a.slice(6, a.length() - 6)
         } else if a.equals("-o") || a.startsWith("--output") || a.startsWith("--emit") || a.equals("--check") {
@@ -378,7 +383,7 @@ fn show(o: *Options, j: *Job) -> bool {
     return wrote
 }
 
-/// The jobs of `chosen`, each with its own directory under `dir` for the executable and the compiler's object cache.
+/// The jobs of `chosen`, each with its own directory under `dir` for the executable and the logs.
 fn jobsOf(o: *Options, chosen: *Vec<String>, dir: *String) -> Result<Vec<Job>, Problem> {
     local jobs: Vec<Job> = Vec<Job>()
     local userColor = false

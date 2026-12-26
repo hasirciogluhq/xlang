@@ -1,0 +1,147 @@
+// The build cache: where it is, which builds use it, and `xl clean`, which empties it. xlc fills it (xlc docs/units.md); xl only owns
+// the two directories, and this file is the one place that knows them:
+//
+//   $XLANG_HOME/cache/xlc           shared: the stdlib and the packages, compiled once for all projects
+//   $XLANG_HOME/cache/xlc/files     the modules of programs outside a project
+//   <project>/.xlang/build          the modules of the project
+//
+// A program outside a project gets no `.xlang` next to it: its directory may be anybody's (`/tmp`, a download), and nobody would
+// look for a cache there. Its modules go below the shared directory. They cannot be taken for another program's, because xlc names
+// what it keeps after all it was made of, the text included.
+//
+// Only builds for work in progress use the cache. With -O2 and -O3 each module would be optimized on its own, so a release is built
+// whole. What nothing used for 30 days is deleted by xlc.
+from "std" import String, Vec, Option, println, format, files, fsWrite
+from "std/testing" import assert
+from "../core/problem" import Done, done, fail, finish
+from "../core/host" import join, parent, xlangHome
+from "../pkg/manifest" import findManifest
+from "flags" import flagValue, optLevel
+from "setup" import Setup, Root
+#if test
+from "flags" import wordsOf
+#endif
+
+define PROJECT_CACHE = ".xlang/build"
+
+/// The two roots of the cache, as full paths.
+export class CacheRoots {
+    shared: String
+    project: String
+
+    /// `project` is the directory of xlang.toml, empty for a program outside a project.
+    fn init(self, project: *String) {
+        self.shared = sharedRoot()
+        self.project = project.length() > 0 ? join(project, PROJECT_CACHE) : join(&self.shared, "files")
+    }
+}
+
+fn sharedRoot() -> String {
+    local home = xlangHome()
+    return files.absolute(&join(&home, "cache/xlc"))
+}
+
+@test fn aProgramOutsideAProjectIsCachedInTheHomeOfTheUser() {
+    local roots = CacheRoots(&String())
+    assert!(roots.project.startsWith(roots.shared.asStr()))
+    assert!(CacheRoots(&String("/a b/p")).project.equals("/a b/p/.xlang/build"))
+}
+
+/// Whether a build with xlc's `flags` uses the cache: one that links a program or a library, below -O2 or with an `--incremental` of the
+/// caller.
+export fn wantsCache(flags: *Vec<String>) -> bool {
+    local emit = flagValue(flags, "--emit")
+    if emit.length() > 0 && !emit.equals("exe") && !emit.equals("static") && !emit.equals("shared") { return false }
+    local asked = false
+    for f in flags {
+        if f.equals("--check") { return false }
+        if f.equals("--incremental") { asked = true }
+    }
+    local level = optLevel(flags)
+    return asked || level.equals("0") || level.equals("1")
+}
+
+#if test
+@test fn aReleaseBuildIsMadeWithoutTheCache() {
+    for flags in ["-O2", "-O 3", "-O0 -O3"] { assert!(!wantsCache(&wordsOf(*flags))) }
+}
+
+@test fn whatLinksNothingUsesNoCache() {
+    for flags in ["--emit=obj", "--emit unit", "--emit driver", "--check", "--incremental --check"] { assert!(!wantsCache(&wordsOf(*flags))) }
+}
+
+@test fn aBuildForWorkUsesTheCache() {
+    for flags in ["", "-g -o x", "-O1", "-O3 -O0", "--emit=static", "-O2 --incremental"] { assert!(wantsCache(&wordsOf(*flags))) }
+}
+#endif
+
+/// The options that turn the cache on for the build `s`. A package that is used in place, not from the package store, changes with the
+/// program: xlc compiles it module by module instead of making it anew as a whole after each edit.
+export fn cacheOptions(s: *Setup, roots: *CacheRoots) -> Vec<String> {
+    local out = Vec<String>()
+    out.push(String("--incremental"))
+    out.push(String("--cache-dir"))
+    out.push(roots.project.clone())
+    out.push(String("--shared-cache-dir"))
+    out.push(roots.shared.clone())
+    for r in s.roots {
+        if r.stored { continue }
+        out.push(String("--own-root"))
+        out.push(r.name.clone())
+    }
+    return out
+}
+
+@test fn onlyPackagesUsedInPlaceAreTheProgramsOwn() {
+    local s = Setup()
+    local none = String()
+    s.roots.push(Root(&String("host.x/a/stored"), &String("/store/a"), &none, true))
+    s.roots.push(Root(&String("host.x/a/checkout"), &String("../a"), &none, false))
+    local all = String()
+    for o in cacheOptions(&s, &CacheRoots(&String("/p"))) { all.append(format("{}|", o)) }
+    assert!(all.startsWith("--incremental|--cache-dir|/p/.xlang/build|--shared-cache-dir|"))
+    assert!(all.endsWith("|--own-root|host.x/a/checkout|"))
+    assert!(!all.contains("stored"))
+}
+
+/// Creates the project's part of the cache; false when it cannot be written, as in a checkout that is read-only. The build is then
+/// made without the cache, because xlc fails when it cannot keep an object. The file that shows it also keeps git from listing the
+/// directory in a project whose own .gitignore does not name `.xlang/`.
+export fn openCache(roots: *CacheRoots) -> bool {
+    local ignore = join(&roots.project, ".gitignore")
+    return files.makeDirAll(&roots.project) && fsWrite(ignore.cstr(), "*\n")
+}
+
+// ---- xl clean ----
+
+/// Deletes the cache directory `dir`, `what` it is, and says so. A symbolic link in its place or below it is removed itself; what it
+/// points at stays (`files.removeAll`).
+fn empty(dir: *String, what: str) -> Done {
+    local link = files.isSymlink(dir)
+    if !link && !files.exists(dir) {
+        println("nothing to delete: {} does not exist", dir)
+        return done()
+    }
+    if !files.removeAll(dir) {
+        return fail<bool>("E0740", format("could not delete {}", dir), String("check the permissions, and that no build is running"))
+    }
+    if link { println("deleted the link {}, not what it pointed at", dir) } else { println("deleted {}: {}", what, dir) }
+    return done()
+}
+
+fn clean(args: *Vec<String>) -> Done {
+    local all = !args.isEmpty() && args.get(0).equals("--global")
+    if args.length() > (all ? 1 : 0) {
+        return fail<bool>("E0740", format("unexpected argument `{}`", args.get(all ? 1 : 0)), String("xl clean [--global]"))
+    }
+    if all { return empty(&sharedRoot(), "the build cache of all projects") }
+    local cwd = files.currentDir()
+    switch findManifest(&cwd) {
+        case Option.Some(m) { return empty(&CacheRoots(&parent(&m)).project, "the build cache of the project") }
+        case Option.None { }
+    }
+    return fail<bool>("E0740", String("no xlang.toml in this directory or above"), String("run it inside a project; `xl clean --global` empties the cache all projects share, with that of programs outside a project"))
+}
+
+/// `xl clean [--global]`; `args` starts after `clean`.
+export fn cleanMain(args: *Vec<String>) -> i32 { return finish(clean(args)) }

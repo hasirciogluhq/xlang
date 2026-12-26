@@ -604,6 +604,217 @@ expect "xlc refuses an unknown edition" 1 "1999-q1-nobody"
 editions '""'
 in_app run
 expect "an empty edition is E0740" 1 "E0740"
+
+# --- the build cache ----------------------------------------------------------------------------------------------------------------------
+# The options xl passes, seen with two stand-ins: a compiler that lists the options of the cache in its help and then does nothing, and
+# xl itself, which lists none, like an older xlc.
+mkdir -p "$work/newer"
+cat >"$work/newer/main.xl" <<'EOF'
+from "std" import println
+from "std/os/args" import fromArgv
+@entry fn main(argc: i32, argv: **u8) -> i32 {
+    if fromArgv(argc, argv).get(1).equals("--help") { println("--incremental --cache-dir DIR --shared-cache-dir DIR --own-root NAME") }
+    return 0
+}
+EOF
+newer=$(native "$work/newer/xlc$EXE")
+run "$xl" build "$(native "$work/newer/main.xl")" -o "$newer" --no-cache
+expect "a stand-in for a compiler with the cache" 0 ""
+
+home cached
+cached="$work/my app"          # a path with a blank
+mkdir -p "$cached/sub" "$work/near dep"
+{
+  printf '[package]\nname = "example.com/t/cached"\n\n[dependencies]\n'
+  printf '"example.com/t/a" = { version = "v1.0.0", source = "%s" }\n"example.com/t/near" = { path = "../near dep" }\n' "$(native "$repos/a")"
+} >"$cached/xlang.toml"
+near() { printf 'export fn near() -> i32 { return %s }\n' "$1" >"$work/near dep/index.xl"; }
+program() { printf 'from "std" import println\nfrom "example.com/t/a" import answer\nfrom "example.com/t/near" import near\nfrom "part" import part\n@entry fn main() -> i32 {\n    println("%s {} {} {}", answer(), near(), part())\n    return 0\n}\n' "$1" >"$cached/main.xl"; }
+near 1
+program one
+printf 'export fn part() -> i32 { return 1 }\n' >"$cached/part.xl"
+inside "$cached" "$xl" pkg install
+expect "a project with a package and a path dependency" 0 "1 packages locked"
+cached=$(cd "$cached" && pwd -P)       # as xl sees it: the temporary directory of macOS is behind a link
+projectCache="$cached/.xlang/build"
+sharedCache="$work/home-cached/cache/xlc"
+# files_of <dir>: how many files it holds, 0 when it is not there.
+files_of() { { find "$1" -type f 2>/dev/null || true; } | wc -l | tr -d ' '; }
+# line <xlc> <arguments...>: the command line xl builds the project with.
+line() {
+  local compiler=$1
+  shift
+  inside "$cached" env XL_VERBOSE=1 XLC="$compiler" "$xl" "$@"
+}
+options="--incremental --cache-dir $(native "$projectCache") --shared-cache-dir $XLANG_HOME/cache/xlc --own-root example.com/t/near --own-root example.com/t/cached"
+line "$newer" build
+expect "build passes the two cache directories and the packages used in place" 0 "$options"
+line "$newer" build -O1 -g
+expect "build -O1 uses the cache" 0 "$options"
+line "$newer" run
+expect "run passes them too" 1 "$options"
+line "$newer" build --cache-dir mine
+expect "--cache-dir of the command line comes last" 0 "$options --cache-dir mine"
+no_cache() {
+  [[ "$out" =~ \ --(incremental|own-root|no-cache|cache-dir|shared-cache-dir) ]] && out="passed: $out" || out="left out"
+  expect "$1" "$2" "left out"
+}
+for release in "-O2" "-O 3" "--emit=obj" "--no-cache"; do
+  # shellcheck disable=SC2086 # "-O 3" is two arguments
+  line "$newer" build $release
+  no_cache "build $release passes none of them" 0
+done
+line "$newer" check
+no_cache "check passes none of them" 0
+printf '[build]\nflags = ["--no-cache"]\n' >"$cached/xlang.local.toml"
+line "$newer" build
+no_cache "--no-cache in xlang.local.toml" 0
+printf '[build]\nflags = ["-O2"]\n' >"$cached/xlang.local.toml"
+line "$newer" build
+no_cache "-O2 in xlang.local.toml" 0
+rm "$cached/xlang.local.toml"
+line "$(native "$xl")" build
+no_cache "an older compiler gets none of them" 2
+line "$(native "$xl")" build --no-cache
+no_cache "nor --no-cache" 2
+
+inside "$cached/sub" "$xl" env --json
+expect "env --json names both directories" 0 "\"cache\":{\"shared\":\"$XLANG_HOME/cache/xlc\",\"project\":\"$(native "$projectCache")\"}"
+inside "$work/hello" "$xl" env
+expect "env outside a project" 0 "cache     $XLANG_HOME/cache/xlc/files"
+
+# Real builds. With an xlc that has no such cache the results must be the same, and nothing is written.
+xlcHelp=$("$xlc" --help)
+[[ "$xlcHelp" == *--shared-cache-dir* ]] && hasCache=1 || hasCache=0
+rm -rf "$cached/.xlang" "$sharedCache"
+[ "$hasCache" = 1 ] && some="some" || some="none"
+some_or_none() {
+  code=0
+  [ "$(files_of "$1")" -gt 0 ] && out="some" || out="none"
+}
+inside "$cached" "$xl" run --no-cache
+expect "run --no-cache" 0 "one 1 1 1"
+inside "$cached" "$xl" build -O2 -o "$(native "$work/newer/release$EXE")"
+expect "build -O2" 0 ""
+out="$(files_of "$cached/.xlang") $(files_of "$sharedCache")"
+expect "neither writes a cache" 0 "0 0"
+inside "$cached" "$xl" run
+expect "the first cached run" 0 "one 1 1 1"
+some_or_none "$projectCache"
+expect "it fills the cache of the project" 0 "$some"
+some_or_none "$sharedCache"
+expect "it fills the shared cache" 0 "$some"
+out=$(find "$sharedCache" -name '*near*' 2>/dev/null || true)
+[ -z "$out" ] && out="modules only"
+expect "a path dependency is not in the shared cache" 0 "modules only"
+kept=$(files_of "$projectCache")
+inside "$cached" "$xl" run
+expect "the same again" 0 "one 1 1 1"
+out=$(files_of "$projectCache")
+expect "a run that changed nothing leaves nothing more" 0 "$kept"
+near 2
+inside "$cached" "$xl" run
+expect "an edit of the path dependency" 0 "one 1 2 1"
+printf 'fn more() -> i32 { return 3 }\nexport fn part() -> i32 { return more() }\n' >"$cached/part.xl"
+inside "$cached" "$xl" run
+expect "an edit of a module" 0 "one 1 2 3"
+near 1
+program two
+inside "$cached" "$xl" run
+expect "a body as it was before, and another program" 0 "two 1 1 3"
+printf 'export fn near() -> i64 { return 5000000000 }\n' >"$work/near dep/index.xl"
+inside "$cached" "$xl" run
+expect "another type of the path dependency" 0 "two 1 5000000000 3"
+printf 'export fn near() -> i32 { return missing }\n' >"$work/near dep/index.xl"
+inside "$cached" "$xl" run
+expect "a broken path dependency is reported, not replaced by an old one" 1 "missing"
+near 4
+printf '[modules]\n"example.com/t/a" = "../a-local"\n' >"$cached/xlang.local.toml"
+inside "$cached" "$xl" run
+expect "a package replaced by a checkout" 0 "two 5 4 3"
+printf 'export fn answer() -> i32 { return 6 }\n' >"$work/a-local/index.xl"
+inside "$cached" "$xl" run
+expect "an edit of that checkout" 0 "two 6 4 3"
+rm "$cached/xlang.local.toml"
+printf 'from "example.com/t/cached/part" import part\nfrom "example.com/t/near" import near\n@entry fn main() -> i32 { return part() * 10 + near() }\n' >"$cached/sub/one.test.xl"
+cp "$cached/sub/one.test.xl" "$cached/sub/two.test.xl"
+inside "$cached" "$xl" test --no-color sub
+expect "tests with the cache" 1 "FAIL  sub/one.test.xl (exit 34)"
+near -30
+inside "$cached" "$xl" test --no-color sub
+expect "tests after an edit" 0 "2 passed"
+if [ "$windows" = 0 ] && [ "$(id -u)" != 0 ]; then
+  # A project that cannot be written is built without the cache.
+  rm -rf "$cached/.xlang"
+  chmod a-w "$cached"
+  inside "$cached" "$xl" run
+  chmod u+w "$cached"
+  expect "run in a project that is read-only" 0 "two 1 -30 3"
+fi
+inside "$work/hello" "$xl" run main.xl one
+expect "run outside a project" 1 "arg 1 = one"
+code=0
+[ -e "$work/hello/.xlang" ] && out="written" || out="not written"
+expect "nothing is written next to the program" 0 "not written"
+some_or_none "$sharedCache/files"
+expect "its modules are in the home of the user" 0 "$some"
+
+# The directory of the executable has the same name in each run, also after one that was killed.
+if [ "$windows" = 0 ]; then
+  mkdir -p "$work/killed" "$work/tmp"
+  printf 'from "std" import println\nfrom "std/os/args" import fromArgv\nfrom "std/sys" import sysPollIn\n@entry fn main(argc: i32, argv: **u8) -> i32 {\n    println("{}", fromArgv(argc, argv).get(0))\n    if argc > 1 { sysPollIn(nil, 0, 60000) }\n    return 0\n}\n' >"$work/killed/main.xl"
+  (cd "$work/killed" && TMPDIR="$work/tmp" exec "$xl" run main.xl wait >"$work/killed/log" 2>&1) &
+  killed=$!
+  for _ in $(seq 200); do grep -q program "$work/killed/log" && break; sleep 0.1; done
+  inside "$work/killed" env TMPDIR="$work/tmp" "$xl" run main.xl
+  expect "a second run at once has a directory of its own" 0 "$work/tmp/xl-run-1/program"
+  pkill -P "$killed" || true
+  kill -9 "$killed" 2>/dev/null || true
+  wait "$killed" 2>/dev/null || true
+  mkdir -p "$work/tmp/xl-run-0"
+  printf '%s' "$killed" >"$work/tmp/xl-run-0/owner"
+  inside "$work/killed" env TMPDIR="$work/tmp" "$xl" run main.xl
+  expect "the directory of a killed run is used again" 0 "$work/tmp/xl-run-0/program"
+  out="[$(ls -A "$work/tmp")]"
+  expect "nothing is left in the temporary directory" 0 "[]"
+fi
+
+# xl clean deletes the two directories and nothing else.
+mkdir -p "$projectCache" "$sharedCache" "$work/outside"
+printf 'kept\n' >"$work/outside/file"
+printf 'kept\n' >"$cached/.xlang/other"
+printf 'x' >"$sharedCache/x"
+if [ "$windows" = 0 ]; then ln -s "$work/outside" "$projectCache/link"; fi
+inside "$cached/sub" "$xl" clean
+expect "clean says what it deleted" 0 "deleted the build cache of the project: $(native "$projectCache")"
+out="$([ -e "$projectCache" ] && echo left || echo gone) $(cat "$cached/.xlang/other" "$work/outside/file" | tr '\n' ' ')$(files_of "$sharedCache")"
+expect "clean deletes the cache of the project only, and follows no link" 0 "gone kept kept $(files_of "$sharedCache")"
+inside "$cached" "$xl" clean
+expect "clean with nothing there" 0 "nothing to delete: $(native "$projectCache") does not exist"
+if [ "$windows" = 0 ]; then
+  ln -s "$work/outside" "$projectCache"
+  inside "$cached" "$xl" clean
+  out="$out $(cat "$work/outside/file")"
+  expect "clean removes a link in place of the cache, not its target" 0 "not what it pointed at kept"
+fi
+packagesBefore=$(files_of "$store")
+inside / "$xl" clean --global
+expect "clean --global needs no project" 0 "deleted the build cache of all projects: $XLANG_HOME/cache/xlc"
+out="$([ -e "$sharedCache" ] && echo left || echo gone) $(files_of "$store") $(cat "$cached/.xlang/other")"
+expect "clean --global leaves the packages alone" 0 "gone $packagesBefore kept"
+inside / "$xl" clean --global
+expect "clean --global with nothing there" 0 "nothing to delete"
+inside / "$xl" clean
+expect "clean outside a project is E0740" 1 "E0740"
+inside "$cached" "$xl" clean --everything
+expect "clean rejects unknown flags" 1 "E0740"
+inside "$cached" "$xl" run
+expect "a run after clean" 0 "two 1 -30 3"
+before=$(files_of "$sharedCache")
+inside / "$xl" pkg clean
+out=$(files_of "$sharedCache")
+expect "pkg clean deletes packages only" 0 "$before"
+XLANG_HOME=$(native "$work/home")
 app="$work/app"
 
 # --- xl lc and xl std: the compiler and the stdlib from a mirror ------------------------------------------------------------------
@@ -786,9 +997,9 @@ expect "the program of a commit runs" 0 "hello"
 run "$xl" __complete bash 1 uninstall ""
 expect "completion offers the installed programs" 0 "tool"
 if [ "$windows" = 0 ]; then
-  mkdir -p "$work/nobody"
+  mkdir -p "$work/nobody" "$work/home/cache"
   run env HOME="$work/nobody" PATH=/usr/bin:/bin "$root/scripts/uninstall.sh" --list
-  expect "uninstall.sh lists the installed programs and the package store" 0 "bin/hello bin/tool pkg "
+  expect "uninstall.sh lists the installed programs, the build cache and the package store" 0 "bin/hello bin/tool cache pkg "
 fi
 run "$xl" uninstall tool example.com/t/hello
 expect "uninstall by name and by repository" 0 "removed "

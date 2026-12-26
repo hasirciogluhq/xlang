@@ -16,11 +16,12 @@
 #   xl.exe, xlc.exe on PATH                     only a file whose bytes carry the xlang marker (`hasirciogluhq` for xl,
 #                                               `_xl_initAll` for xlc)
 #   $XLANG_HOME                                 the compilers and stdlibs of `xl lc` and `xl std`, the Windows libraries of
-#                                               `xl sysroot`, the programs of `xl install` and the packages of all projects, pkg\
-#                                               (default %USERPROFILE%\.xlang), and a user PATH entry for its `bin`
+#                                               `xl sysroot`, the programs of `xl install`, the packages of all projects, pkg\,
+#                                               and their shared build cache, cache\ (default %USERPROFILE%\.xlang), and a user PATH entry for its `bin`
 #   %TEMP%\xl-install-*                         left by an interrupted install.ps1
 #   editors                                     the `xlang.xlang` extension of VS Code, VS Code Insiders, VSCodium and Cursor
-# The `.xlang\cache` that older versions of `xl` wrote into a project is not looked for: delete it by hand.
+# What `xl` writes into a project is not looked for: `.xlang\build`, its build cache (`xl clean`), and the `.xlang\cache` of older
+# versions. Delete the `.xlang` of a project by hand.
 $ErrorActionPreference = 'Stop'
 
 $items = [System.Collections.Generic.List[object]]::new()
@@ -66,8 +67,8 @@ foreach ($name in 'xl', 'xlc') {
     }
 }
 
-# The toolchain of `xl lc` and `xl std` (src/lc/toolchain.xl), the programs of `xl install` (src/program/command.xl) and the packages
-# (src/pkg/store.xl).
+# The toolchain of `xl lc` and `xl std` (src/lc/toolchain.xl), the programs of `xl install` (src/program/command.xl), the packages
+# (src/pkg/store.xl) and the shared build cache (src/build/cache.xl).
 foreach ($h in @($env:XLANG_HOME, (Join-Path $env:USERPROFILE '.xlang')) | Where-Object { $_ } | Select-Object -Unique) {
     $bin = Join-Path $h 'bin'
     if ($userPath -split ';' | Where-Object { $_ -and $_.Replace('/', '\').TrimEnd('\') -eq $bin.Replace('/', '\') }) {
@@ -75,7 +76,7 @@ foreach ($h in @($env:XLANG_HOME, (Join-Path $env:USERPROFILE '.xlang')) | Where
     }
     if (-not (Test-Path $h)) { continue }
     $found = @('xlc', 'std', 'sysroot', 'bin') | ForEach-Object { Get-ChildItem -ErrorAction SilentlyContinue (Join-Path $h $_) | ForEach-Object { "$($_.Parent.Name)/$($_.Name)" } }
-    if (Test-Path (Join-Path $h 'pkg')) { $found = @($found) + 'pkg' }
+    foreach ($d in 'cache', 'pkg') { if (Test-Path (Join-Path $h $d)) { $found = @($found) + $d } }
     $installed = $found -join ' '
     Add-Item 'dir' $h "$h  ($(Get-Size $h); $(if ($installed) { $installed } else { 'no releases' }))"
 }

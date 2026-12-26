@@ -17,7 +17,7 @@
 //          [modules]
 //          "github.com/user/repo" = "../repo"                 # a checkout in place of a package, or one more root
 //          [build]
-//          flags = ["--safety=unchecked"]                     # appended to every xlc call
+//          flags = ["--safety=unchecked"]                     # appended to every xlc call; "--no-cache" is xl's own
 //      Paths that start with `./` or `../` are relative to the file;
 //   4. `$XLC` and `$XLANG_STD`;
 //   5. `--std=<dir>` on the command line.
@@ -54,7 +54,8 @@ export class Setup {
     edition: String         // `[package] edition` of the project; empty for the compiler's newest
     tools: Toolchain
     roots: Vec<Root>        // the packages and the project itself, `std` not included
-    flags: Vec<String>      // `[build] flags` of xlang.local.toml
+    flags: Vec<String>      // `[build] flags` of xlang.local.toml, without `--no-cache`
+    noCache: bool           // they hold `--no-cache`
     missing: Vec<String>    // dependencies the package store lacks at their locked commit
 
     /// Adds the package `name` whose source tree is `dir`, or points an existing `name` at it: imports resolve under its
@@ -185,7 +186,7 @@ fn applyLocal(s: *Setup) -> Done {
         if !scan.eat(61) { return badLocal(&file, i, line) }
         if table.equals("build") && key.equals("flags") {
             switch scan.strings() {
-                case Option.Some(list) { for f in list { s.flags.push(f.clone()) } }
+                case Option.Some(list) { for f in list { if f.equals("--no-cache") { s.noCache = true } else { s.flags.push(f.clone()) } } }
                 case Option.None { return badLocal(&file, i, line) }
             }
         } else {

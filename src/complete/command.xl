@@ -17,7 +17,7 @@ from "../pkg/manifest" import findManifest, load
 from "../lc/toolchain" import installed
 from "../task/command" import scriptsOf
 from "../program/command" import installedPrograms
-from "../build/command" import takesValue
+from "../build/flags" import takesValue
 from "table" import Command, Flag, Kind, commands, flags
 from "shells" import shellScript
 

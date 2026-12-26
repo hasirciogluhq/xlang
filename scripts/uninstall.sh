@@ -18,12 +18,13 @@
 #                    a file counts only when its bytes carry the xlang marker (`hasirciogluhq` for xl/xlang, `_xl_initAll` for
 #                    xlc), so Xen's `xl` and other tools of the same name are never listed. Half-written `.xl.new.*` files too.
 #   $XLANG_HOME      the compilers and stdlibs of `xl lc` and `xl std`, the Windows libraries of `xl sysroot`, the programs of
-#                    `xl install` and the packages of all projects, pkg/ (default ~/.xlang)
+#                    `xl install`, the packages of all projects, pkg/, and their shared build cache, cache/ (default ~/.xlang)
 #   Homebrew         the `xlang` formula and the `hasirciogluhq/tap` tap of the old releases
 #   completion       `xlang completions install` of the old releases: $XDG_DATA_HOME/xlang, the fish scripts xl.fish and
 #                    xlang.fish, and the `# >>> xlang completion >>>` block in ~/.zshrc, ~/.bashrc and ~/.bash_profile
 #   editors          the `xlang.xlang` extension of VS Code, VS Code Insiders, VSCodium and Cursor
-# The `.xlang/cache` that older versions of `xl` wrote into a project is not looked for: delete it by hand.
+# What `xl` writes into a project is not looked for: `.xlang/build`, its build cache (`xl clean`), and the `.xlang/cache` of older
+# versions. Delete the `.xlang` of a project by hand.
 set -euo pipefail
 
 yes=0
@@ -107,12 +108,12 @@ for d in "${dirs[@]}"; do
   done
 done
 
-# The toolchain of `xl lc` (src/lc/toolchain.xl), the programs of `xl install` (src/program/command.xl) and the packages
-# (src/pkg/store.xl).
+# The toolchain of `xl lc` (src/lc/toolchain.xl), the programs of `xl install` (src/program/command.xl), the packages
+# (src/pkg/store.xl) and the shared build cache (src/build/cache.xl).
 for h in "$xhome" "$HOME/.xlang"; do
   [ -d "$h" ] || continue
   # ls fails for each kind that is not there, which pipefail would turn into the end of the script.
-  installed=$(cd "$h" && { ls -d xlc/* std/* sysroot/* bin/* pkg 2>/dev/null || true; } | paste -sd ' ' -)
+  installed=$(cd "$h" && { ls -d xlc/* std/* sysroot/* bin/* cache pkg 2>/dev/null || true; } | paste -sd ' ' -)
   add dir "$h" "$h  ${dim}($(size "$h"); ${installed:-no releases})${reset}"
 done
 

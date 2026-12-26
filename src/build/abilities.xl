@@ -1,0 +1,57 @@
+// What a compiler can do. xl runs whatever xlc the project, the user or the environment names, and an xlc refuses an option it does
+// not know. So xl asks it: the list of `xlc --help` says which options there are. A version would say less, as a compiler built from
+// a checkout has the version of the last release. The question takes a few milliseconds and is asked once per compiler and run of
+// xl, never written down: another binary may stand at the same path the next time.
+from "std" import String, Vec, Result
+from "std/testing" import assert
+from "../core/proc" import Line, capture
+
+export struct Abilities {
+    progress: bool      // `--progress`: its work as events (build/progress.xl)
+    cache: bool         // the build cache with a root for all projects (build/cache.xl)
+}
+
+/// A compiler that was asked.
+class Known {
+    xlc: String
+    can: Abilities
+
+    fn init(self, xlc: *String, can: Abilities) {
+        self.xlc = xlc.clone()
+        self.can = can
+    }
+}
+
+// The compilers asked so far in this process; `xl test` builds many files with one of them. Never freed.
+global known: *Vec<Known> = nil
+
+/// The abilities of the compiler binary `xlc`; none when it cannot be started or prints no help.
+export fn abilitiesOf(xlc: *String) -> Abilities {
+    if known == nil { known = new Vec<Known>() }
+    for k in *known { if k.xlc.equals(xlc) { return k.can } }
+    local help = Line(xlc)
+    help.add("--help")
+    local text = capture(&help, "E0790").unwrapOr(String())
+    local can = listed(&text)
+    known.push(Known(xlc, can))
+    return can
+}
+
+/// The abilities the help text `help` lists.
+fn listed(help: *String) -> Abilities {
+    return Abilities {
+        progress: help.contains("--progress"),
+        cache: help.contains("--shared-cache-dir") && help.contains("--own-root") && help.contains("--incremental"),
+    }
+}
+
+@test fn aCompilerWithoutTheSharedCacheHasNoCache() {
+    // rc.22 has --incremental and --cache-dir alone.
+    local can = listed(&String("--incremental  --cache-dir DIR  --progress MODE"))
+    assert!(can.progress && !can.cache)
+    assert!(!listed(&String()).progress)
+}
+
+@test fn aCompilerWithAllCacheOptionsHasTheCache() {
+    assert!(listed(&String("--incremental --cache-dir DIR --shared-cache-dir DIR --own-root NAME")).cache)
+}

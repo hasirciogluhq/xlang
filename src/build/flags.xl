@@ -1,0 +1,59 @@
+// Reading xlc's own flags on a command line of xl, which passes them through unchanged.
+from "std" import String, Vec, format
+from "std/testing" import assert
+
+/// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
+/// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
+define VALUE_FLAGS = " -o --output --emit -M --module-root --own-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --backtrace --link-arg --cache-dir --shared-cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --progress --explain --crt --sysroot --subsystem "
+
+export fn takesValue(flag: *String) -> bool {
+    local framed = format(" {} ", flag)
+    return String(VALUE_FLAGS).contains(framed.asStr())
+}
+
+@test fn aFlagWithItsValueInTheNextArgumentIsKnown() {
+    for flag in ["-o", "--emit", "--shared-cache-dir", "--own-root", "--explain", "--subsystem"] { assert!(takesValue(&String(*flag))) }
+    for flag in ["-O2", "--emit=obj", "--incremental", "--no-cache", ""] { assert!(!takesValue(&String(*flag))) }
+}
+
+/// The value of the option `name` in `flags`, written `--name=value` or `--name value`; the last one counts.
+export fn flagValue(flags: *Vec<String>, name: str) -> String {
+    local out = String()
+    local joined = format("{}=", name)
+    for f, i in flags {
+        if f.equals(name) && i + 1 < flags.length() { out = flags.get(i + 1).clone() }
+        if f.startsWith(joined.asStr()) { out = f.slice(joined.length(), f.length() - joined.length()) }
+    }
+    return out
+}
+
+/// The optimization level of `flags`, `-O2` or `-O 2`; the last one counts, and `0` is that of no flag.
+export fn optLevel(flags: *Vec<String>) -> String {
+    local out = String("0")
+    for f, i in flags {
+        if f.equals("-O") && i + 1 < flags.length() { out = flags.get(i + 1).clone() }
+        else if f.startsWith("-O") && f.length() > 2 { out = f.slice(2, f.length() - 2) }
+    }
+    return out
+}
+
+#if test
+/// The words of `line`.
+export fn wordsOf(line: str) -> Vec<String> {
+    local out = Vec<String>()
+    for word in String(line).split(" ") { if word.length() > 0 { out.push(word.clone()) } }
+    return out
+}
+
+@test fn theLastValueOfAFlagCounts() {
+    assert!(flagValue(&wordsOf("--emit=obj --emit exe"), "--emit").equals("exe"))
+    assert!(flagValue(&wordsOf("--emitter=x --emit"), "--emit").length() == 0)
+}
+
+@test fn theOptimizationLevelIsReadInBothForms() {
+    assert!(optLevel(&wordsOf("")).equals("0"))
+    assert!(optLevel(&wordsOf("-g -O2")).equals("2"))
+    assert!(optLevel(&wordsOf("-O 3")).equals("3"))
+    assert!(optLevel(&wordsOf("-O3 -o x -O0")).equals("0"))
+}
+#endif

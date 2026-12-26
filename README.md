@@ -38,7 +38,7 @@ from "std" import println
 
 ## Install
 
-Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The installer puts the newest `xl` into `~/.local/bin` and verifies every archive against the release's `checksums.txt`; it installs nothing but `xl`. The compiler and the stdlib come afterwards: `xl lc install` and `xl std install` put them under `~/.xlang`. The packages of `xl pkg install` go to `~/.xlang/pkg`, once for all projects.
+Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The installer puts the newest `xl` into `~/.local/bin` and verifies every archive against the release's `checksums.txt`; it installs nothing but `xl`. The compiler and the stdlib come afterwards: `xl lc install` and `xl std install` put them under `~/.xlang`. The packages of `xl pkg install` go to `~/.xlang/pkg`, once for all projects, and what builds made of them and of the stdlib to `~/.xlang/cache`.
 
 <!-- x-release-please-start-version -->
 
@@ -76,13 +76,16 @@ xl check app.xl                       # type-check only
 xl test -q net/ -x slow               # build and run the *.test.xl files, several at a time
 xl watch                              # run again whenever a source changes; also watch build, check, test
 xl task serve                         # a command of the [scripts] table of xlang.toml
-xl env app.xl                         # the compiler, stdlib and package roots a build uses
+xl env app.xl                         # the compiler, stdlib, package roots and cache directories a build uses
+xl clean                              # delete the build cache of the project; --global: the one all projects share
 xl pkg install github.com/user/repo   # add a package; also add, update, remove, list, tree, outdated, clean
 xl install github.com/user/tool       # build a program from git and install it for the user
 xl lc update                          # the newest compiler
 xl std update                         # the newest stdlib
 xl self-update                        # the newest xl
 ```
+
+`build`, `run` and `test` compile only what changed, with a compiler newer than 1.0.0-rc.22: the stdlib and the packages are compiled once for all projects, the modules of a project are kept in its `.xlang/build`. Packages given by a `path` count as modules of the project. Builds with `-O2` or `-O3` and with `--no-cache` compile everything.
 
 The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/compiler/cli/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 

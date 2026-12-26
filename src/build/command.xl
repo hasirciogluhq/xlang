@@ -14,37 +14,33 @@
 //
 // Every build gets the environment of build/setup.xl: `-M std=<stdlib> --import std -DfeatureDefaultAllocator=true`, one
 // `-M <repository>=<dir>` per package, the `--edition` of the project and of each package that names one, and the flags of
-// `xlang.local.toml`. Builds never use the network; a package missing from the package store is E0741.
+// `xlang.local.toml`. `build` and `run` keep what they compiled in the build cache (build/cache.xl) unless `--no-cache` or -O2 and up
+// say otherwise. Builds never use the network; a package missing from the package store is E0741.
 //
 //   xl env [--json] [--std=<dir>] [file.xl]
 //
 // prints that environment instead of building, for editors and scripts.
 from "std" import String, Vec, Option, Result, JsonWriter, println, format, files
-from "std/os/process" import id as processId
 from "../core/problem" import Problem, Done, done, fail, finish, report
 from "../core/host" import join, joinS, parent, variable, exe
 from "../core/proc" import Line, call
 from "../pkg/manifest" import findManifest, importRootOf
 from "../sysroot/command" import windowsSysroot
-from "setup" import Setup, setupOf
+from "abilities" import abilitiesOf
+from "cache" import CacheRoots, wantsCache, cacheOptions, openCache
+from "flags" import takesValue, flagValue
 from "progress" import compileShown
-
-/// xlc options that take their value as the next argument (`-o out`); `--name=value` and `-O2` are one argument.
-/// Space-separated and space-framed, so a lookup is one `contains` of ` <flag> `.
-define VALUE_FLAGS = " -o --output --emit -M --module-root --unit --previous --import --edition -D --define -U --undef --target -O --cpu -j --jobs --mangle --safety --contracts --link-arg --cache-dir --layout-scheme --layout-history --allow --deny --context --context-errors --context-warnings --diag-log --diag-format --diag-log-level --color --progress --explain--dump-layout --crt --sysroot --subsystem "
+from "scratch" import scratchDir
+from "setup" import Setup, setupOf
 
 /// A command line split into its parts.
 export class Request {
     file: String            // the program root; empty for the default
     inputs: Vec<String>     // prebuilt objects and libraries, right after the root: xlc's repeatable options would take them as values
     flags: Vec<String>      // passed to xlc
+    noCache: bool           // `--no-cache`: xl's own, as an older xlc does not know it
     std: String             // `--std=<dir>`; empty for the toolchain's
     args: Vec<String>       // the program's arguments (`run`)
-}
-
-export fn takesValue(flag: *String) -> bool {
-    local framed = format(" {} ", flag)
-    return String(VALUE_FLAGS).contains(framed.asStr())
 }
 
 /// Splits `args` into flags, the file and, for `run`, the program's arguments: everything after the file or `--`. `check` and
@@ -59,6 +55,8 @@ export fn requestOf(args: *Vec<String>, run: bool) -> Result<Request, Problem> {
         if a.equals("--") && run { break }
         if a.startsWith("--std=") {
             r.std = a.slice(6, a.length() - 6)
+        } else if a.equals("--no-cache") {
+            r.noCache = true
         } else if a.startsWith("-") && !a.equals("--") {
             r.flags.push(a.clone())
             if takesValue(&a) && at < args.length() {
@@ -102,7 +100,8 @@ export fn rootFile(r: *Request) -> Result<String, Problem> {
     return fail<String>("E0711", String("no main.xl in the project root or the current directory"), String("name the file to build: `xl build path/to/file.xl`"))
 }
 
-/// The xlc command line for `file`: the file, its build environment (build/setup.xl), then the caller's flags.
+/// The xlc command line for `file`: the file, its build environment (build/setup.xl), the build cache (build/cache.xl), then the
+/// caller's flags, which win.
 export fn compileLine(r: *Request, file: *String) -> Result<Line, Problem> {
     local s = setupOf(file, &r.std)?
     s.ready()?
@@ -110,21 +109,22 @@ export fn compileLine(r: *Request, file: *String) -> Result<Line, Problem> {
     l.addS(file)
     for i in r.inputs { l.addS(i) }
     for a in s.arguments(!flagValue(&r.flags, "--emit").equals("driver")) { l.addS(a) }
+    if !r.noCache { addCache(&l, &s, &r.flags) }
     for f in r.flags { l.addS(f) }
     local sysroot = windowsSysroot()
     if needsSysroot(&r.flags) && files.isDir(&sysroot) { l.add("--sysroot").addS(&sysroot) }
     return Result.Ok(l)
 }
 
-/// The value of the option `name` in `flags`, written `--name=value` or `--name value`; the last one counts.
-fn flagValue(flags: *Vec<String>, name: str) -> String {
-    local out = String()
-    local joined = format("{}=", name)
-    for f, i in flags {
-        if f.equals(name) && i + 1 < flags.length() { out = flags.get(i + 1).clone() }
-        if f.startsWith(joined.asStr()) { out = f.slice(joined.length(), f.length() - joined.length()) }
-    }
-    return out
+/// Turns the build cache on in `l` when the build wants one, the compiler has it and its directory can be written; `flags` are the
+/// caller's.
+fn addCache(l: *Line, s: *Setup, flags: *Vec<String>) {
+    local all = s.flags.clone()
+    for f in flags { all.push(f.clone()) }
+    if s.noCache || !wantsCache(&all) || !abilitiesOf(&l.program).cache { return }
+    local roots = CacheRoots(&s.project)
+    if !openCache(&roots) { return }
+    for o in cacheOptions(s, &roots) { l.addS(o) }
 }
 
 /// True for a Windows build that links Microsoft's libraries, a driver or one with the C runtime, and names none itself. On
@@ -154,30 +154,9 @@ export fn compile(l: *Line, lasting: bool) -> Result<i32, Problem> {
 fn checkOrBuild(args: *Vec<String>, check: bool) -> Result<i32, Problem> {
     local r = requestOf(args, false)?
     local file = rootFile(&r)?
+    if check { r.flags.push(String("--check")) }
     local l = compileLine(&r, &file)?
-    if check { l.add("--check") }
     return compile(&l, true)
-}
-
-/// `$TMPDIR`, or `/tmp` (`%TEMP%` on Windows).
-export fn tempDir() -> String {
-    #if os == "windows"
-    return variable("TEMP")
-    #else
-    local tmp = variable("TMPDIR")
-    return tmp.length() > 0 ? tmp : String("/tmp")
-    #endif
-}
-
-/// A fresh private directory `xl-<kind>-<pid>` in the temporary directory for the executables of `xl run`, `xl watch` and `xl test`;
-/// the caller removes it when it is done.
-export fn scratchDir(kind: str) -> Result<String, Problem> {
-    local tmp = tempDir()
-    local leaf = format("xl-{}-{}", kind, processId())
-    local dir = joinS(&tmp, &leaf)
-    files.removeAll(&dir)
-    if !files.makeDirAll(&dir) { return fail<String>("E0740", format("could not create {}", &dir), String("check TMPDIR")) }
-    return Result.Ok(dir)
 }
 
 fn run(args: *Vec<String>) -> Result<i32, Problem> {
@@ -214,8 +193,9 @@ fn env(args: *Vec<String>) -> Result<i32, Problem> {
         case Result.Err(p) { problem = format("error[{}]: {} (fix: {})", &p.code, &p.message, &p.fix) }
         case Result.Ok(v) { }
     }
+    local cache = CacheRoots(&s.project)
     if json {
-        local text = envJson(&s, &absolute, &problem)
+        local text = envJson(&s, &absolute, &cache, &problem)
         println("{}", &text)
         return Result.Ok(0)
     }
@@ -225,6 +205,8 @@ fn env(args: *Vec<String>) -> Result<i32, Problem> {
     println("xlc       {}", &s.tools.xlc)
     println("std       {}", &s.tools.std)
     for m in s.roots { println("module    {}={}", &m.name, &m.dir) }
+    println("cache     {}", &cache.project)
+    println("shared    {}", &cache.shared)
     for f in s.flags { println("flag      {}", f) }
     for m in s.missing { println("missing   {}", m) }
     if problem.length() > 0 { println("problem   {}", &problem) }
@@ -232,7 +214,7 @@ fn env(args: *Vec<String>) -> Result<i32, Problem> {
 }
 
 /// The `--json` form of `xl env`: one object (xlang-docs/compiler/cli.md "xl env").
-fn envJson(s: *Setup, file: *String, problem: *String) -> String {
+fn envJson(s: *Setup, file: *String, cache: *CacheRoots, problem: *String) -> String {
     local w = JsonWriter()
     w.beginObject()
     local fields = [("file", file), ("project", &s.project), ("edition", &s.edition), ("xlc", &s.tools.xlc), ("xlcTag", &s.tools.xlcTag), ("std", &s.tools.std), ("stdTag", &s.tools.stdTag)]
@@ -241,6 +223,13 @@ fn envJson(s: *Setup, file: *String, problem: *String) -> String {
         w.key(name)
         w.valueString(value.asStr())
     }
+    w.key("cache")
+    w.beginObject()
+    w.key("shared")
+    w.valueString(cache.shared.asStr())
+    w.key("project")
+    w.valueString(cache.project.asStr())
+    w.endObject()
     w.key("modules")
     w.beginArray()
     for m in s.roots {

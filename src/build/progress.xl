@@ -12,7 +12,8 @@ from "std" import String, Option, Result, format, files, jsonPointerGet, jsonTex
 from "std/io" import eprint
 from "../core/problem" import Problem
 from "../core/host" import variable
-from "../core/proc" import Line, call, capture, callLines
+from "../core/proc" import Line, call, callLines
+from "abilities" import abilitiesOf
 
 /// The member `name` of the event `line`: a string decoded, anything else as written; empty without one.
 fn field(line: *String, name: str) -> String {
@@ -142,17 +143,6 @@ class Display {
     }
 }
 
-/// Whether the compiler of `l` has `--progress`.
-fn reports(l: *Line) -> bool {
-    local help = Line(&l.program)
-    help.add("--help")
-    switch capture(&help, "E0790") {
-        case Result.Ok(text) { return text.contains("--progress") }
-        case Result.Err(p) { }
-    }
-    return false
-}
-
 /// Runs the compiler line `l` and shows its work; `lasting`: also the lines that stay (`xl build`, `xl check`). Its exit status.
 export fn compileShown(l: *Line, lasting: bool) -> Result<i32, Problem> {
     local colored = false
@@ -160,7 +150,7 @@ export fn compileShown(l: *Line, lasting: bool) -> Result<i32, Problem> {
         if a.startsWith("--progress") || a.equals("--diag-format") || a.startsWith("--diag-format=") { return call(l, "E0790") }
         if a.equals("--color") || a.startsWith("--color=") { colored = true }
     }
-    if !reports(l) { return call(l, "E0790") }
+    if !abilitiesOf(&l.program).progress { return call(l, "E0790") }
     local display = Display(l, lasting)
     l.add("--progress=json")
     if !colored { l.add(display.color ? "--color=always" : "--color=never") }

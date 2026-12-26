@@ -1,0 +1,67 @@
+// The directories for the executables of `xl run`, `xl watch` and `xl test`, in the temporary directory of the system:
+//
+//   xl-<kind>-<n>/          one xl process has it
+//       owner               its process id
+//   xl-<kind>-<n>-<pid>/    a directory of a process that ended without cleaning up (Ctrl+C), while <pid> deletes it
+//
+// The names repeat from run to run, because the build cache keeps a few files for each path a program is written to: with a new path
+// every time they would pile up, and none would be found again.
+from "std" import String, Result, format, files, fsReadAllString, fsWrite, toI64
+from "std/os/process" import id as processId, exists as isRunning
+from "../core/problem" import Problem, fail
+from "../core/host" import join, joinS, variable
+
+define PLACES = 64          // more xl processes of one kind at once get a directory named after their id
+
+/// `$TMPDIR`, or `/tmp` (`%TEMP%` on Windows).
+fn tempDir() -> String {
+    #if os == "windows"
+    return variable("TEMP")
+    #else
+    local tmp = variable("TMPDIR")
+    return tmp.length() > 0 ? tmp : String("/tmp")
+    #endif
+}
+
+/// A new empty directory for this process; the caller removes it when it is done.
+export fn scratchDir(kind: str) -> Result<String, Problem> {
+    local tmp = tempDir()
+    for n in 0..PLACES {
+        local dir = joinS(&tmp, &format("xl-{}-{}", kind, n))
+        if take(&dir) { return Result.Ok(dir) }
+    }
+    local dir = joinS(&tmp, &format("xl-{}-{}", kind, processId() as i64 + PLACES))
+    files.removeAll(&dir)
+    if !files.makeDirAll(&dir) { return fail<String>("E0740", format("could not create {}", &dir), String("check TMPDIR")) }
+    return Result.Ok(dir)
+}
+
+/// Creates `dir` for this process; false when another one has it. Only the process that creates a directory uses it, so one that
+/// somebody else laid out in a shared `/tmp` is never trusted.
+fn take(dir: *String) -> bool {
+    local owner = join(dir, "owner")
+    if !files.makeDir(dir) && !(clear(dir, &owner) && files.makeDir(dir)) { return false }
+    return fsWrite(owner.cstr(), format("{}", processId()).asStr())
+}
+
+/// Deletes `dir` when the process that has it is gone. Of several that try, the one that moves `owner` away goes on; a directory
+/// without that file is taken.
+fn clear(dir: *String, owner: *String) -> bool {
+    local pid = fsReadAllString(owner.cstr())
+    if !isGone(&pid) { return false }
+    local aside = format("{}-{}", dir, processId())
+    local claim = format("{}-{}", owner, processId())
+    if !files.rename(owner, &claim) { return false }
+    // Between the look and the move the directory may have got a new owner: it keeps it.
+    if !fsReadAllString(claim.cstr()).equals(&pid) {
+        files.rename(&claim, owner)
+        return false
+    }
+    return files.rename(dir, &aside) && files.removeAll(&aside)
+}
+
+/// Whether `pid` names a process that does not run any more.
+fn isGone(pid: *String) -> bool {
+    local n: i64 = 0
+    return toI64(pid, &n) && n > 0 && n <= 0x7fffffff && !isRunning(n as i32)
+}
