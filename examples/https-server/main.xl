@@ -1,48 +1,42 @@
-// https-server: a TLS 1.3 server (RFC 8446) with a router, serving on all interfaces.
+// https-server: an HTTPS server with a router, serving on all interfaces, with the web framework xl-web.
 //   https-server <cert.pem> <key.pem> [port]
 // Routes: GET /              text
 //         GET /hello/:name   text, the name from the path
 //         GET /time          JSON with the Unix time (seconds)
-// The certificate and key are PEM files (RSA or ECDSA P-256/P-384). Try it with: curl --cacert ca.crt https://127.0.0.1:8443/time
-from "std" import print, Engine, Context, String, sprintf, TlsCredentials, tlsLoadCredentials, TLS_OK, tlsErrorText, fromC, toU64
+// The certificate and key are PEM files. Try it with: curl --cacert ca.crt https://localhost:8443/time
+from "std" import String, format, println, toU64
+from "std/os/args" import fromArgv
 from "std/sys" import sysClockSeconds
+from "github.com/hasirciogluhq/xl-web" import Router, Request, Server, jsonable, json
 
 define DEFAULT_PORT = 8443
 
+@jsonable
+class Time { unix: i64 }
+
 @entry fn main(argc: i32, argv: **u8) -> i32 {
-    if argc < 3 {
-        print("usage: https-server <cert.pem> <key.pem> [port]\n")
+    local args = fromArgv(argc, argv)
+    if args.length() < 3 {
+        println("usage: https-server <cert.pem> <key.pem> [port]")
         return 2
     }
-    local port: u16 = DEFAULT_PORT
-    if argc >= 4 {
-        local v: u64 = 0
-        if !toU64(&String(fromC(argv[3])), &v) || v == 0 || v > 65535 {
-            print("the port must be 1 to 65535\n")
-            return 2
-        }
-        port = v as u16
+    local port: u64 = DEFAULT_PORT
+    if args.length() >= 4 && (!toU64(args.get(3), &port) || port == 0 || port > 65535) {
+        println("the port must be 1 to 65535")
+        return 2
     }
-    local cred = TlsCredentials { }
-    local rc: i32 = tlsLoadCredentials(&cred, argv[1], argv[2])
-    if rc != TLS_OK {
-        print("cannot load the certificate or key: ")
-        print(tlsErrorText(rc))
-        print("\n")
-        return 1
-    }
-    local router: Engine = Engine()
-    router.GET("/", fn(c: *Context) {
-        c.String(200, "xlang https server\n")
-    }).GET("/hello/:name", fn(c: *Context) {
-        local body: String = String()
-        body.append("hello ")
-        body.append(c.Param("name"))
-        body.append("\n")
-        c.String(200, body.asStr())
-    }).GET("/time", fn(c: *Context) {
-        local body: String = sprintf("{{\"unix\":{}}}",sysClockSeconds())
-        c.JSON(200, body.asStr())
+
+    local app = Router()
+    app.get("/", |req: *Request| "xlang https server\n")
+    app.get("/hello/:name", |req: *Request| format("hello {}\n", req.param("name")))
+    app.get("/time", |req: *Request| {
+        local now = Time()
+        now.unix = sysClockSeconds()
+        return json(&now)
     })
-    return router.RunTLS(port, &cred)
+
+    local server = Server(&app)
+    server.port = port as u16
+    server.useTls(args.get(1).asStr(), args.get(2).asStr())
+    return server.run()
 }

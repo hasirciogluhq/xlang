@@ -1,251 +1,174 @@
-// blog-api: a JSON REST service with routes, route groups, JWT authentication and an in-memory store.
+// blog-api: a JSON REST service with routes, a route group, JWT authentication and an in-memory store, with the web framework
+// xl-web.
 //   blog-api <secret> [port]         serve on 127.0.0.1 (default port 8080)
 //   blog-api <secret> token <sub>    print an HS256 token for subject <sub> (for the Authorization header)
 //
 // Routes:
 //   GET    /posts            public: list the posts as a JSON array
 //   GET    /posts/:id        public: one post, or 404
-//   POST   /api/posts        needs "Authorization: Bearer <token>": body {"title":"..","body":".."}, answers 201 with the id
+//   POST   /api/posts        needs "Authorization: Bearer <token>": body {"title":"..","body":".."}, answers 201 with the post
 //   PUT    /api/posts/:id    needs the token: body {"title":"..","body":".."}
 //   DELETE /api/posts/:id    needs the token: 204
 //
-// The store holds 64 posts of at most 120 bytes of title and 480 bytes of body. Strings are rejected when they contain a quote,
-// a backslash or a control character, so the JSON answers stay valid without an escaper.
-from "std" import print, String, sprintf, fromC, fromParts, eq, strlen, Engine, Context, RouterGroup, jwtSignHs256, jwtVerifyHs256, jsonString, toU64
+// A body is JSON (Content-Type: application/json). The store holds 64 posts of at most 120 bytes of title and 480 bytes of
+// body. Errors are answered as problem details (RFC 9457).
+from "std" import String, Vec, Mutex, mutexLock, mutexUnlock, println, toU64, jwtSignHs256, jwtVerifyHs256, format
+from "std/collections/result" import Result
+from "std/os/args" import fromArgv
 from "std/sys" import sysClockSeconds
+from "github.com/hasirciogluhq/xl-web" import Router, Request, Response, Problem, Next, Server, jsonable, json, empty, problem, respond
 
 define MAX_POSTS = 64
 define TITLE_MAX = 120
 define BODY_MAX = 480
 define DEFAULT_PORT = 8080
 
-/// One stored post. `used` is false for a free slot.
-struct Post {
-    used: bool
+@jsonable
+class Post {
     id: i64
-    title: [u8; 120]
-    titleLen: usize
-    text: [u8; 480]
-    textLen: usize
+    title: String
+    body: String
 }
 
-global posts: [Post; 64]
-global nextId: i64 = 1
-global secret: *u8 = nil
-global secretLen: usize = 0
+/// What a client sends to write a post.
+@jsonable
+class Draft {
+    title: String
+    body: String
+}
 
-/// The slot of the post with `id`, or -1.
-fn slotOf(id: i64) -> i32 {
-    local i: i32 = 0
-    while i < MAX_POSTS {
-        if posts[i].used && posts[i].id == id { return i }
-        i = i + 1
+@jsonable
+class Claims {
+    sub: String
+    iat: i64
+}
+
+/// The posts and the secret. Handlers run on several threads at once, so each method takes the lock.
+class Blog {
+    secret: String
+    lock: Mutex
+    posts: Vec<Post>
+    nextId: i64
+
+    fn init(self, secret: *String) {
+        self.secret = secret.clone()
+        self.posts = Vec<Post>()
+        self.nextId = 1
     }
-    return -1
-}
 
-fn freeSlot() -> i32 {
-    local i: i32 = 0
-    while i < MAX_POSTS {
-        if !posts[i].used { return i }
-        i = i + 1
-    }
-    return -1
-}
-
-/// True when `s` can be written into a JSON string without escapes.
-fn plain(s: *u8, n: usize) -> bool {
-    local i: usize = 0
-    while i < n {
-        if s[i] == 34 || s[i] == 92 || s[i] < 32 { return false }
-        i = i + 1
-    }
-    return true
-}
-
-/// Copies `s[0..n)` into `dst` (capacity `cap`); returns the length stored.
-fn store(dst: *u8, cap: usize, s: *u8, n: usize) -> usize {
-    local i: usize = 0
-    while i < n && i < cap {
-        dst[i] = s[i]
-        i = i + 1
-    }
-    return i
-}
-
-/// The title and body of a request body, or false when a field is missing, too long or not plain text.
-fn readPost(c: *Context, title: *u8, body: *u8) -> bool {
-    local text: String = String()
-    text.append(c.Body())
-    local t: [u8; 128] = [0; 128]
-    local b: [u8; 512] = [0; 512]
-    if !jsonString(text.cstr(), "title", &t[0], 128) { return false }
-    if !jsonString(text.cstr(), "body", &b[0], 512) { return false }
-    local tl: usize = strlen(&t[0])
-    local bl: usize = strlen(&b[0])
-    if tl == 0 || tl > TITLE_MAX || bl > BODY_MAX { return false }
-    if !plain(&t[0], tl) || !plain(&b[0], bl) { return false }
-    store(title, TITLE_MAX, &t[0], tl)
-    store(body, BODY_MAX, &b[0], bl)
-    return true
-}
-
-/// The JSON object of a stored post.
-fn postJson(slot: i32) -> String {
-    return sprintf("{{\"id\":{},\"title\":\"{}\",\"body\":\"{}\"}}",posts[slot].id, fromParts(&posts[slot].title[0], posts[slot].titleLen), fromParts(&posts[slot].text[0], posts[slot].textLen))
-}
-
-fn listPosts(c: *Context) {
-    local out: String = String()
-    out.append("[")
-    local i: i32 = 0
-    local first: bool = true
-    while i < MAX_POSTS {
-        if posts[i].used {
-            if !first { out.append(",") }
-            out.append(postJson(i).asStr())
-            first = false
+    /// The body of the request as a draft that may be stored.
+    fn draft(self, req: *Request) -> Result<Draft, Problem> {
+        local input = req.json<Draft>()?
+        if input.title.length() == 0 || input.title.length() > TITLE_MAX || input.body.length() > BODY_MAX {
+            return Result.Err(problem(400, "a title of 1 to 120 bytes and a body of at most 480 bytes are required"))
         }
-        i = i + 1
+        return Result.Ok(input)
     }
-    out.append("]")
-    c.JSON(200, out.asStr())
-}
 
-fn showPost(c: *Context) {
-    local id: i64 = 0
-    if !toId(c.Param("id"), &id) {
-        c.String(404, "not found")
-        return
+    fn list(self, req: *Request) -> Result<Response, Problem> {
+        mutexLock(&self.lock)
+        defer mutexUnlock(&self.lock)
+        return Result.Ok(json(&self.posts))
     }
-    local slot: i32 = slotOf(id)
-    if slot < 0 {
-        c.String(404, "not found")
-        return
-    }
-    c.JSON(200, postJson(slot).asStr())
-}
 
-fn createPost(c: *Context) {
-    local t: [u8; 120] = [0; 120]
-    local b: [u8; 480] = [0; 480]
-    if !readPost(c, &t[0], &b[0]) {
-        c.String(400, "a title and a body of plain text are required")
-        return
+    fn show(self, req: *Request) -> Result<Response, Problem> {
+        local id = req.int("id")?
+        mutexLock(&self.lock)
+        defer mutexUnlock(&self.lock)
+        for post in self.posts {
+            if post.id == id { return Result.Ok(json(post)) }
+        }
+        return Result.Err(problem(404, "no such post"))
     }
-    local slot: i32 = freeSlot()
-    if slot < 0 {
-        c.String(507, "the store is full")
-        return
-    }
-    posts[slot].used = true
-    posts[slot].id = nextId
-    nextId = nextId + 1
-    posts[slot].titleLen = store(&posts[slot].title[0], TITLE_MAX, &t[0], strlen(&t[0]))
-    posts[slot].textLen = store(&posts[slot].text[0], BODY_MAX, &b[0], strlen(&b[0]))
-    local body: String = sprintf("{{\"id\":{}}}",posts[slot].id)
-    c.JSON(201, body.asStr())
-}
 
-fn updatePost(c: *Context) {
-    local id: i64 = 0
-    if !toId(c.Param("id"), &id) {
-        c.String(404, "not found")
-        return
+    fn create(self, req: *Request) -> Result<Response, Problem> {
+        local input = self.draft(req)?
+        local post = Post()
+        post.title = input.title.clone()
+        post.body = input.body.clone()
+        mutexLock(&self.lock)
+        defer mutexUnlock(&self.lock)
+        if self.posts.length() >= MAX_POSTS { return Result.Err(problem(507, "the store is full")) }
+        post.id = self.nextId
+        self.nextId++
+        local answer = json(&post, 201)
+        self.posts.push(post)
+        return Result.Ok(answer)
     }
-    local slot: i32 = slotOf(id)
-    if slot < 0 {
-        c.String(404, "not found")
-        return
-    }
-    local t: [u8; 120] = [0; 120]
-    local b: [u8; 480] = [0; 480]
-    if !readPost(c, &t[0], &b[0]) {
-        c.String(400, "a title and a body of plain text are required")
-        return
-    }
-    posts[slot].titleLen = store(&posts[slot].title[0], TITLE_MAX, &t[0], strlen(&t[0]))
-    posts[slot].textLen = store(&posts[slot].text[0], BODY_MAX, &b[0], strlen(&b[0]))
-    c.JSON(200, postJson(slot).asStr())
-}
 
-fn deletePost(c: *Context) {
-    local id: i64 = 0
-    if !toId(c.Param("id"), &id) {
-        c.String(404, "not found")
-        return
+    fn update(self, req: *Request) -> Result<Response, Problem> {
+        local id = req.int("id")?
+        local input = self.draft(req)?
+        mutexLock(&self.lock)
+        defer mutexUnlock(&self.lock)
+        for post in self.posts {
+            if post.id != id { continue }
+            post.title = input.title.clone()
+            post.body = input.body.clone()
+            return Result.Ok(json(post))
+        }
+        return Result.Err(problem(404, "no such post"))
     }
-    local slot: i32 = slotOf(id)
-    if slot < 0 {
-        c.String(404, "not found")
-        return
-    }
-    posts[slot].used = false
-    c.Status(204)
-}
 
-/// Parses a decimal id from the path; false when it is empty or not a number.
-fn toId(s: str, out: *i64) -> bool {
-    if s.len == 0 { return false }
-    local v: i64 = 0
-    local i: usize = 0
-    while i < s.len {
-        if s[i] < 48 || s[i] > 57 { return false }
-        v = v * 10 + ((s[i] - 48) as i64)
-        i = i + 1
+    fn remove(self, req: *Request) -> Result<Response, Problem> {
+        local id = req.int("id")?
+        mutexLock(&self.lock)
+        defer mutexUnlock(&self.lock)
+        for post, i in self.posts {
+            if post.id != id { continue }
+            self.posts.remove(i)
+            return Result.Ok(empty(204))
+        }
+        return Result.Err(problem(404, "no such post"))
     }
-    *out = v
-    return true
-}
 
-/// The group middleware: the bearer token in Authorization must verify with the server secret (HS256).
-fn requireToken(c: *Context) {
-    local auth: str = c.GetHeader("Authorization")
-    if auth.len < 8 {
-        c.AbortWithStatus(401)
-        return
+    /// Whether the request carries a bearer token signed with the secret.
+    fn admits(self, req: *Request) -> bool {
+        local token = req.bearer()
+        if token.isNone() { return false }
+        local text = token.unwrap()
+        return jwtVerifyHs256(text.asStr(), self.secret.ptr, self.secret.length())
     }
-    if !jwtVerifyHs256(fromParts(&auth.ptr[7], auth.len - 7), secret, secretLen) {
-        c.AbortWithStatus(401)
-        return
-    }
-    c.Next()
-}
 
-fn listening() {
-    print("blog-api listening on http://127.0.0.1\n")
+    /// An HS256 token for `subject` (RFC 7519).
+    fn token(self, subject: *String) -> String {
+        local claims = format("{{\"sub\":\"{}\",\"iat\":{}}}", subject, sysClockSeconds())
+        return jwtSignHs256("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", claims.asStr(), self.secret.ptr, self.secret.length())
+    }
 }
 
 @entry fn main(argc: i32, argv: **u8) -> i32 {
-    if argc < 2 {
-        print("usage: blog-api <secret> [port] | blog-api <secret> token <subject>\n")
+    local args = fromArgv(argc, argv)
+    if args.length() < 2 {
+        println("usage: blog-api <secret> [port] | blog-api <secret> token <subject>")
         return 2
     }
-    secret = argv[1]
-    secretLen = strlen(argv[1])
-    if argc == 4 && eq(fromC(argv[2]), "token") {
-        local payload: String = sprintf("{{\"sub\":\"{}\",\"iat\":{}}}",fromC(argv[3]), sysClockSeconds())
-        local token: String = jwtSignHs256("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", payload.asStr(), secret, secretLen)
-        print(token.asStr())
-        print("\n")
+    local blog = Blog(args.get(1))
+    local b = &blog
+    if args.length() == 4 && args.get(2).equals("token") {
+        println("{}", blog.token(args.get(3)).asStr())
         return 0
     }
-    local port: u16 = DEFAULT_PORT
-    if argc >= 3 {
-        local v: u64 = 0
-        if !toU64(&String(fromC(argv[2])), &v) || v == 0 || v > 65535 {
-            print("the port must be 1 to 65535\n")
-            return 2
-        }
-        port = v as u16
+    local port: u64 = DEFAULT_PORT
+    if args.length() >= 3 && (!toU64(args.get(2), &port) || port == 0 || port > 65535) {
+        println("the port must be 1 to 65535")
+        return 2
     }
-    local router: Engine = Engine()
-    router.GET("/posts", listPosts)
-    router.GET("/posts/:id", showPost)
-    local api: *RouterGroup = router.Group("/api")
-    api.Use(requireToken)
-    api.POST("/posts", createPost)
-    api.PUT("/posts/:id", updatePost)
-    api.DELETE("/posts/:id", deletePost)
-    return router.Run(port)
+
+    local app = Router()
+    app.get("/posts", move |req: *Request| b.list(req))
+    app.get("/posts/:id", move |req: *Request| b.show(req))
+    local api = app.group("/api")
+    api.use(move |req: *Request, next: *Next| -> Response {
+        if !b.admits(req) { return respond(problem(401, "a valid bearer token is required")) }
+        return next.run(req)
+    })
+    api.post("/posts", move |req: *Request| b.create(req))
+    api.put("/posts/:id", move |req: *Request| b.update(req))
+    api.delete("/posts/:id", move |req: *Request| b.remove(req))
+
+    local server = Server(&app)
+    server.host = "127.0.0.1"
+    server.port = port as u16
+    return server.run()
 }

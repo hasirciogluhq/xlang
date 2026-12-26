@@ -1,12 +1,14 @@
 # https-server
 
-A TLS 1.3 server on 127.0.0.1 with routes for a greeting, a path parameter, and the Unix time as JSON.
+An HTTPS server on all interfaces with routes for a greeting, a path parameter, and the Unix time as JSON, with the web
+framework [xl-web](https://github.com/hasirciogluhq/xl-web). In this directory:
 
 ```
-xl build -o https-server examples/https-server/main.xl
+xl pkg install
+xl build -o https-server main.xl
 ./https-server server.crt server.key 8443
-curl --cacert ca.crt https://127.0.0.1:8443/time
+curl --cacert ca.crt https://localhost:8443/time
 ```
 
-The certificate and key are PEM files; RSA and ECDSA P-256/P-384 keys are accepted. A missing or unreadable file stops the
-program with exit status 1. The port defaults to 8443.
+The certificate and key are PEM files. A file that is missing or unreadable stops the program with exit status 1. The port
+defaults to 8443. It serves HTTP/2 to a client that asks for it and HTTP/1.1 otherwise; Ctrl+C stops it.

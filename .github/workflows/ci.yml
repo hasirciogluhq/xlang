@@ -77,14 +77,16 @@ jobs:
       - name: xlc --check of the examples
         env:
           STD: ${{ steps.toolchain.outputs.std }}
-        # An example that uses a package gets it at the version xl itself is locked to.
+        # An example that uses packages has its own xlang.toml and xlang.lock: the released xl installs them and checks it.
         run: |
-          roots=$(scripts/build.sh --roots)
-          modules=()
-          while IFS= read -r line; do modules+=(-M "$line"); done <<<"$roots"
-          for f in examples/*/main.xl; do
-            echo "$f"
-            xlc "$f" -M "std=$STD" "${modules[@]}" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+          export XLC="${{ steps.toolchain.outputs.xlc-bin }}" XLANG_STD="$STD"
+          for dir in examples/*/; do
+            echo "$dir"
+            if [ -f "${dir}xlang.toml" ]; then
+              (cd "$dir" && xl pkg install && xl check main.xl --target ${{ matrix.target }})
+            else
+              xlc "${dir}main.xl" -M "std=$STD" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+            fi
           done
 
   test:
