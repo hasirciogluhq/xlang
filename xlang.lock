@@ -1,0 +1,33 @@
+# xlang.lock: written by `xl pkg`; do not edit.
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-color"
+version = "v0.1.3"
+commit = "bc04e6b2adf181377f7877e7245b0d88009c7415"
+source = "https://github.com/hasirciogluhq/xl-color.git"
+indirect = true
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-compress"
+version = "v0.1.0"
+commit = "68e185de03214b51c2714342662576727a08df23"
+source = "https://github.com/hasirciogluhq/xl-compress.git"
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-fiber"
+version = "v0.5.0"
+commit = "13752bd27e10658168540b5e4cd4641a166bb99f"
+source = "https://github.com/hasirciogluhq/xl-fiber.git"
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-http"
+version = "v0.4.0"
+commit = "40c2b93419a804b7c4cdf45ae249b17967c3678d"
+source = "https://github.com/hasirciogluhq/xl-http.git"
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-xls"
+version = "v0.4.0"
+commit = "db2de04cd708584bc7621c80321b9095b4ff1a5d"
+source = "https://github.com/hasirciogluhq/xl-xls.git"
+indirect = true

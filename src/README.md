@@ -1,13 +1,18 @@
 # src: the `xl` tool
 
-`xl` is written in xlang and built by an installed `xl`, with its compiler `xlc` and stdlib:
+`xl` is written in xlang and uses packages (`xlang.toml`, `xlang.lock` at the root): xl-fiber and xl-http for downloads,
+xl-compress for gzip. A released earlier `xl`, the bootstrap, installs them and builds the new one:
 
 ```bash
-xl build src/main.xl '-DxlVersion="1.0.0-dev"' -o xl
+scripts/build.sh '-DxlVersion="1.0.0-dev"' -o xl       # with XLC and XLANG_STD, or the bootstrap's active toolchain
+scripts/build.sh --plain <xlc> <std> -o xl             # without any xl: git and the compiler
 ```
 
-Without `-DxlVersion` the binary reports `0.0.0-dev`. Tests: `test/run.sh <xl> <xlc> <std>` (every command, no network; the
-third argument is the stdlib import root, the directory holding `index.xl`; `xl env` prints both paths); CI and
+The bootstrap release and the SHA-256 of its archives are pinned in `scripts/build.sh`; `XL_BOOTSTRAP=<path>` names another
+`xl`. Move the pin only to a published release, and keep the sources buildable by it.
+
+Without `-DxlVersion` the binary reports `0.0.0-dev`. Tests: `test/run.sh <xl> <xlc> <std>` (every command, no network once
+the packages are there; the third argument is the stdlib import root, the directory holding `index.xl`); CI and
 releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented in the repository
 [xlang-docs](https://github.com/hasirciogluhq/xlang-docs), which comments here name as `xlang-docs/`: `compiler/cli.md`,
 `packages.md` and `install.md`.
@@ -25,6 +30,9 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `core/store.xl` | atomic file writes (temporary file, then rename) |
 | `core/release.xl` | GitHub release assets (or `$XLANG_MIRROR`), `checksums.txt` verification, `.tar.gz`/`.zip` unpacking |
 | `core/version.xl` | `VERSION` from `-DxlVersion` |
+| `download/fetch.xl` | downloads of `xl`: a document into memory, or a file checked against its SHA-256; redirects, retries, time and size limits |
+| `download/stream.xl` | one TCP or TLS connection (xl-fiber) as the byte stream of xl-http, with a limit on every wait |
+| `download/rules.xl` | why a download failed, what is tried again, and where a redirect leads |
 | `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root` and `edition`, edited line by line so comments and other tables survive |
 | `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository |
 | `pkg/resolve.xl` | minimal version selection over the dependency graph |

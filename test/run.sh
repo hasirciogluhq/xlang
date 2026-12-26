@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end tests of the `xl` binary: every command against a real compiler and stdlib, in a temporary directory, without the
-# network. Packages come from local git repositories (`source = "<dir>"`); `xl lc`, `xl std` and `xl self-update` read releases from a
+# network once the packages of xl are there (scripts/build.sh). Packages come from local git repositories (`source = "<dir>"`); `xl lc`, `xl std` and `xl self-update` read releases from a
 # directory through XLANG_MIRROR (src/core/release.xl), laid out and checksummed like the GitHub releases.
 #
 # Usage: test/run.sh <xl> <xlc> <stdlib import root>
@@ -47,6 +47,8 @@ trap 'rm -rf "$work"' EXIT
 
 # The tests own the environment: no installed toolchain, no overrides from the caller.
 unset XLC XLANG_STD XLANG_MIRROR XL_VERBOSE
+# The packages of xl itself, as scripts/build.sh left them (it clones what is missing): NAME=DIR per line.
+packages=$("$root/scripts/build.sh" --roots)
 export XLANG_HOME
 XLANG_HOME=$(native "$work/home")
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -260,11 +262,38 @@ if [ -f "$std/testing/inline.xl" ]; then
   expect "test reports an inline failure with its message" 1 "assertion failed"
   expect "test reports a test that killed the program" 1 "crashes"
   expect "test goes on after a crash, each test once" 1 "2 failed, 3 passed"
-  inside "$root/src" "$xl" test --no-color
+  # xl's own packages, named by path in a copy of src/: the xl under test has a package store of its own, and it is empty.
+  cp -R "$root/src" "$work/own"
+  printf '[dependencies]\n' >"$work/own/xlang.toml"
+  while IFS= read -r line; do
+    printf '"%s" = { path = "%s" }\n' "${line%%=*}" "${line#*=}" >>"$work/own/xlang.toml"
+  done <<<"$packages"
+  inside "$work/own" "$xl" test --no-color
   expect "the inline tests of xl itself" 0 "aPackageIsNamedByItsNameTagAndSource"
 else
   expect "test says that the stdlib cannot run inline tests" 0 "inline tests skipped"
 fi
+
+# --- the downloader of xl itself ----------------------------------------------------------------------------------------------------
+# src/download against servers on the loopback interface. Its certificates are made here: one the test trusts, one for another
+# name and one that nothing trusts.
+certs="$work/certs"
+mkdir -p "$certs"
+# certificate <file> <name>; MSYS_NO_PATHCONV keeps Git Bash from reading /CN=... as a path.
+certificate() {
+  MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$2" \
+    -addext "subjectAltName=DNS:$2" -keyout "$(native "$certs/$1.key")" -out "$(native "$certs/$1.pem")" 2>/dev/null
+}
+certificate trusted localhost
+certificate other other.test
+certificate unknown localhost
+cat "$certs/trusted.pem" "$certs/other.pem" >"$certs/roots.pem"
+modules=(-M "std=$(native "$std")")
+while IFS= read -r line; do modules+=(-M "$line"); done <<<"$packages"
+run "$xlc" "$(native "$root/test/e2e/download.xl")" "${modules[@]}" --import std -DfeatureDefaultAllocator=true -o "$(native "$work/download$EXE")"
+expect "build the download test" 0 ""
+run "$work/download$EXE" "$(native "$certs")"
+expect "downloads: redirects, TLS, limits, retries, checksums, archives" 0 "download: 0 failed"
 
 # --- packages -----------------------------------------------------------------------------------------------------------------------
 # a: v1.0.0 answers 1, v1.1.0 answers 11. b v0.1.0 needs a v1.0.0 and doubles its answer.
@@ -1357,7 +1386,7 @@ run "$work/bin/xl$EXE" version
 expect "the refused update leaves xl in place" 0 "$version"
 
 # The real 99.0.0: xl built from this checkout with that version.
-inside "$root/src" "$xlc" main.xl -M "std=$(native "$std")" --import std -DfeatureDefaultAllocator=true '-DxlVersion="99.0.0"' -o "$(native "$work/pack/xl/xl$EXE")"
+run "$root/scripts/build.sh" --plain "$xlc" "$std" '-DxlVersion="99.0.0"' -o "$(native "$work/pack/xl/xl$EXE")"
 expect "build xl 99.0.0" 0 ""
 rm -f "$xlDir/$xlAsset"
 if [ "$ARCHIVE" = zip ]; then

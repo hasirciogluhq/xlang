@@ -14,15 +14,19 @@
 //
 // `$XLANG_MIRROR` replaces both with the files of `<mirror>/sysroot/`, by the last part of their URL. The mirror's `checksums.txt`
 // then holds the hashes of the NuGet packages.
-from "std" import String, Vec, Option, Result, Client, errorText, JsonSpan, jsonMembers, jsonPointerGet, jsonText, jsonValid
+from "std" import String, Vec, Option, Result, JsonSpan, jsonMembers, jsonPointerGet, jsonText, jsonValid
 from "std" import split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, zip, println
 from "../core/problem" import Problem, Done, done, fail
 from "../core/host" import variable, join, joinS, parent
-from "../core/release" import sha256Hex
+from "../core/release" import sha256Hex, verifiedBytes
+from "../download/fetch" import fetchText
+from "../download/rules" import DownloadError, errorText
 
 export define SDK_VERSION = "10.0.26100.6584"
 define NUGET = "https://api.nuget.org/v3-flatcontainer"
 define VS_CHANNEL = "https://aka.ms/vs/17/release/channel"
+define MAX_LIST = 134217728      // 128 MiB: the largest channel file or package manifest
+define MAX_PACKAGE = 1073741824  // 1 GiB: the largest package
 
 /// The licenses the user accepts with `--accept-license`: the SDK's, the WDK's (LICENSE.txt of its package) and Visual Studio's.
 export define SDK_LICENSE = "https://aka.ms/WinSDKLicenseURL"
@@ -45,41 +49,59 @@ fn fetchPackage(id: *String) -> Result<String, Problem> {
         local url = format("{}/{}/{}/{}", NUGET, id, SDK_VERSION, &name)
         println("downloading {}", &name)
         local want = expected(&name, hash)?
-        local data = download(&url)?
-        return verified(data, &want, &name)
+        return checked(&url, &want, &name)
     }
     return fail<String>("E0740", format("there is no package {}", id), String("the WDK has x64 and arm64 only"))
 }
 
-/// The bytes at `url`.
-fn download(url: *String) -> Result<String, Problem> {
-    local mirror = variable("XLANG_MIRROR")
-    if mirror.length() > 0 {
-        local parts = split(url.asStr(), "/")
-        local dir = join(&mirror, "sysroot")
-        local file = joinS(&dir, parts.get(parts.length() - 1))
-        if !files.exists(&file) { return fail<String>("E0791", format("{} is missing", &file), String("check XLANG_MIRROR")) }
-        return Result.Ok(fsReadAllString(file.cstr()))
-    }
-    local client = Client()
-    client.timeoutMs = 120000
-    local why = String("no response")
-    switch client.get(url) {
-        case Result.Err(e) { why = errorText(e) }
-        case Result.Ok(r) {
-            if r.ok() { return Result.Ok(r.body.clone()) }
-            why = format("HTTP {}", r.status)
-        }
-    }
-    return fail<String>("E0791", format("could not download {}: {}", url, &why), String("check the network"))
+/// The file of the mirror that stands for `url`.
+fn mirrored(mirror: *String, url: *String) -> Result<String, Problem> {
+    local parts = split(url.asStr(), "/")
+    local dir = join(mirror, "sysroot")
+    local file = joinS(&dir, parts.get(parts.length() - 1))
+    if !files.exists(&file) { return fail<String>("E0791", format("{} is missing", &file), String("check XLANG_MIRROR")) }
+    return Result.Ok(fsReadAllString(file.cstr()))
 }
 
-/// `data`, or E0792 when its SHA-256 is not `want`.
-fn verified(data: String, want: *String, name: *String) -> Result<String, Problem> {
-    local have = sha256Hex(&data)
+fn downloadFailed(url: *String, why: *DownloadError) -> Result<String, Problem> {
+    local text = errorText(why)
+    return fail<String>("E0791", format("could not download {}: {}", url, &text), String("check the network"))
+}
+
+/// The bytes at `url`, a list that no hash is known of.
+fn download(url: *String) -> Result<String, Problem> {
+    local mirror = variable("XLANG_MIRROR")
+    if mirror.length() > 0 { return mirrored(&mirror, url) }
+    switch fetchText(url, MAX_LIST) {
+        case Result.Ok(text) { return Result.Ok(text.clone()) }
+        case Result.Err(e) { return downloadFailed(url, &e) }
+    }
+}
+
+fn mismatch(name: *String, have: *String, want: *String) -> Result<String, Problem> {
+    return fail<String>("E0792", format("{} has sha256 {}, expected {}", name, have, want), String("download again; if it persists, report it"))
+}
+
+/// The bytes at `url`, or E0792 when their SHA-256 is not `want`.
+fn checked(url: *String, want: *String, name: *String) -> Result<String, Problem> {
     local lower = want.toLowerAscii()
-    if have.equals(&lower) { return Result.Ok(data) }
-    return fail<String>("E0792", format("{} has sha256 {}, expected {}", name, &have, &lower), String("download again; if it persists, report it"))
+    local mirror = variable("XLANG_MIRROR")
+    if mirror.length() > 0 {
+        local data = mirrored(&mirror, url)?
+        local have = sha256Hex(&data)
+        if !have.equals(&lower) { return mismatch(name, &have, &lower) }
+        return Result.Ok(data)
+    }
+    switch verifiedBytes(url, &lower, MAX_PACKAGE) {
+        case Result.Ok(data) { return Result.Ok(data.clone()) }
+        case Result.Err(e) {
+            local why = &e
+            switch *why {
+                case DownloadError.Checksum(have) { return mismatch(name, &have, &lower) }
+                default { return downloadFailed(url, why) }
+            }
+        }
+    }
 }
 
 /// The hash of the package file `name`: `pinned`, or the one in the mirror's checksums.txt.
@@ -226,7 +248,7 @@ export fn installCrt(arches: *Vec<String>, dest: *String) -> Done {
             }
             local name = format("the C runtime ({} {})", arch, *flavor)
             println("downloading {}", &name)
-            local data = verified(download(&url)?, &hash, &name)?
+            local data = checked(&url, &hash, &name)?
             local inner = format("/lib/{}", arch)
             local to = format("{}/crt/lib/{}", dest, arch)
             unpackLibraries(&data, &name, &inner, &to)?

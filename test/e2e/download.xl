@@ -1,0 +1,389 @@
+// End-to-end test of src/download against servers on the loopback interface, in one FiberContext: a plain one, and TLS ones with
+// a trusted certificate, one for another name and one that nobody trusts. test/run.sh makes the certificates, builds and runs it:
+//
+//     download <dir>     <dir> holds trusted.pem/.key (localhost), other.pem/.key (other.test), unknown.pem/.key (localhost),
+//                        roots.pem (trusted.pem and other.pem); files are written there too
+//
+// It exits with 0 when every check held; each one that did not is printed.
+from "std" import String, Vec, Result, println, format, fsReadAllString, files
+from "std/os/args" import fromArgv
+from "std" import sha256, hexEncode, crc32, tar
+from "github.com/hasirciogluhq/xl-compress" import gzip
+from "../../src/core/release" import unpack
+from "github.com/hasirciogluhq/xl-fiber/runtime" import FiberContext, nowMs
+from "github.com/hasirciogluhq/xl-fiber/fiber" import ERR_CLOSED
+from "github.com/hasirciogluhq/xl-fiber/net" import TcpListener, TlsListener, listenTcp, listenTls
+from "github.com/hasirciogluhq/xl-xls" import trustSetBundle
+from "../../src/download/fetch" import Limits, limits, textIn, fileIn
+from "../../src/download/rules" import DownloadError, errorText
+
+define BIG = 3000000             // more than one write to the file
+
+global failed: i32 = 0
+
+fn check(held: bool, what: str) {
+    if held { return }
+    println("FAIL {}", what)
+    failed += 1
+}
+
+/// The text of a result: the body, or the error.
+fn told(r: Result<String, DownloadError>) -> String {
+    switch r {
+        case Result.Ok(body) { return body.clone() }
+        case Result.Err(e) { return errorText(&e) }
+    }
+}
+
+fn toldFile(r: Result<bool, DownloadError>) -> String {
+    switch r {
+        case Result.Ok(_) { return String("ok") }
+        case Result.Err(e) { return errorText(&e) }
+    }
+}
+
+fn expect(got: String, want: str, what: str) {
+    if got.equals(want) { return }
+    println("FAIL {}: got `{}`, want `{}`", what, &got, want)
+    failed += 1
+}
+
+fn digestOf(data: *String) -> String {
+    local raw: [u8; 32] = [0; 32]
+    sha256(data.ptr, data.length(), &raw[0])
+    local out = String(64, 48)
+    hexEncode(&raw[0], 32, out.ptr)
+    return out
+}
+
+fn big() -> String { return String(BIG as usize, b'x') }
+
+/// What the servers heard, and where the other ones listen.
+struct Heard {
+    heads: *String          // every request head
+    plainPort: u16
+    hits: *Vec<String>      // the path of every request
+}
+
+fn hitsOf(heard: *Heard, path: str) -> i32 {
+    local n: i32 = 0
+    for p in heard.hits { if p.equals(path) { n++ } }
+    return n
+}
+
+fn ok(body: *String) -> String {
+    local out = format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.length() as u64)
+    out.append(body)
+    return out
+}
+
+fn moved(status: u32, location: *String) -> String {
+    return format("HTTP/1.1 {} Moved\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n", status, location)
+}
+
+/// The answer to `path`; empty: close without one.
+fn answerTo(path: *String, heard: *Heard) -> String {
+    local seen = 0
+    for p in heard.hits { if p.equals(path) { seen++ } }
+    if path.equals("/ok") || path.equals("/final") { return ok(&String("hello")) }
+    if path.equals("/big") { return ok(&big()) }
+    if path.equals("/chunked") {
+        return String("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+    }
+    if path.equals("/relative") { return moved(302, &String("final")) }
+    if path.equals("/other-host") {
+        local to = format("http://127.0.0.1:{}/final", heard.plainPort as u32)
+        return moved(307, &to)
+    }
+    if path.equals("/downgrade") {
+        local to = format("http://127.0.0.1:{}/never", heard.plainPort as u32)
+        return moved(301, &to)
+    }
+    if path.equals("/loop") { return moved(302, &String("/loop")) }
+    if path.startsWith("/hop/") {
+        local left = path.at(5) - b'0'
+        if path.length() == 7 { left = (path.at(5) - b'0') * 10 + path.at(6) - b'0' }
+        if left == 0 { return ok(&String("arrived")) }
+        local to = format("/hop/{}", (left - 1) as u32)
+        return moved(303, &to)
+    }
+    if path.equals("/nowhere") { return String("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n") }
+    // The first try finds a server that hangs up, the second one an answer.
+    if path.equals("/flaky") { return seen == 1 ? String() : ok(&String("second time")) }
+    if path.equals("/cut-once") {
+        if seen == 1 { return String("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello") }
+        return ok(&String("hello again"))
+    }
+    if path.equals("/cut") { return String("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello") }
+    if path.equals("/endless") { return String("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n") }
+    return String("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+}
+
+/// Reads the request head of `s` and records it; the path of the request.
+fn hear<S>(s: *S, heard: *Heard) -> String {
+    local path = String()
+    while true {
+        local line = s.readLine(8192)
+        if line.isErr() { break }
+        local got = line.unwrap()
+        if got.isNone() { break }
+        local text = got.unwrap()
+        if text.length() == 0 { break }
+        if path.length() == 0 {
+            local start = text.find(" ") as usize + 1
+            local rest = text.slice(start, text.length() - start)
+            path = rest.slice(0, rest.find(" ") as usize)
+        }
+        heard.heads.append(&text)
+        heard.heads.append("\n")
+    }
+    heard.hits.push(path.clone())
+    return path
+}
+
+fn respond<S>(ctx: *FiberContext, s: *S, heard: *Heard) {
+    local path = hear(s, heard)
+    if path.equals("/stall") {
+        ctx.sleepFor(400)
+        return
+    }
+    local answer = answerTo(&path, heard)
+    if answer.length() > 0 { s.write(&answer) }
+}
+
+fn servePlain(ctx: *FiberContext, listener: *TcpListener, heard: *Heard) {
+    while true {
+        local got = listener.accept()
+        if got.isErr() { return }
+        local s = got.unwrap()
+        respond(ctx, &s, heard)
+    }
+}
+
+fn serveTls(ctx: *FiberContext, listener: *TlsListener, heard: *Heard) {
+    while true {
+        local got = listener.accept()
+        if got.isOk() {
+            local s = got.unwrap()
+            respond(ctx, &s, heard)
+        } else if got.unwrapErr() == ERR_CLOSED {
+            return
+        }
+    }
+}
+
+fn get(ctx: *FiberContext, url: *String, within: *Limits) -> String { return told(textIn(ctx, url, 1000000000, within)) }
+
+fn plainCases(ctx: *FiberContext, dir: *String, port: u16, heard: *Heard) {
+    local within = limits()
+    local base = format("http://127.0.0.1:{}", port as u32)
+    local at = |path: str| format("{}{}", &base, path)
+
+    expect(get(ctx, &at("/ok"), &within), "hello", "a body with its length")
+    expect(get(ctx, &at("/chunked"), &within), "hello world", "a chunked body")
+    expect(get(ctx, &at("/relative"), &within), "hello", "a relative Location")
+    expect(get(ctx, &at("/hop/10"), &within), "arrived", "10 redirects are followed")
+    expect(get(ctx, &at("/hop/11"), &within), "too many redirects or an unusable Location", "11 redirects are too many")
+    expect(get(ctx, &at("/loop"), &within), "too many redirects or an unusable Location", "a redirect to itself ends")
+    check(hitsOf(heard, "/loop") == 11, "a loop is asked 11 times")
+    expect(get(ctx, &at("/nowhere"), &within), "HTTP 302", "a redirect without Location")
+    expect(get(ctx, &at("/missing"), &within), "HTTP 404", "a status that is no success")
+    check(hitsOf(heard, "/missing") == 1, "a status is not asked again")
+    expect(get(ctx, &at("/flaky"), &within), "second time", "a server that hangs up is asked again")
+    expect(get(ctx, &at("/cut-once"), &within), "hello again", "a body cut short starts over")
+    expect(get(ctx, &at("/cut"), &within), "connection failed, closed or timed out", "a body that is always cut short")
+    check(hitsOf(heard, "/cut") == 3, "a broken connection is tried 3 times")
+
+    // Credentials in the URL, and a redirect to another host: nothing is ever sent that could leak.
+    local secret = format("http://user:hunter2@localhost:{}/other-host", port as u32)
+    expect(get(ctx, &secret, &within), "hello", "a redirect to another host")
+    check(!heard.heads.contains("Authorization") && !heard.heads.contains("hunter2") && !heard.heads.contains("Cookie"),
+        "no credentials and no cookie are sent")
+
+    expect(told(textIn(ctx, &at("/ok"), 5, &within)), "hello", "a body of exactly the limit")
+    expect(told(textIn(ctx, &at("/ok"), 4, &within)), "it is larger than 4 bytes", "a body over the limit")
+    expect(told(textIn(ctx, &at("/endless"), 12, &within)), "it is larger than 12 bytes", "a chunked body over the limit")
+    expect(get(ctx, &String("ftp://127.0.0.1/x"), &within), "invalid URL (only http:// and https:// are supported)", "another scheme")
+
+    local file = format("{}/file", dir)
+    local part = format("{}.part", &file)
+    local data = big()
+    local sum = digestOf(&data)
+    expect(toldFile(fileIn(ctx, &at("/big"), &file, &sum, BIG, &within)), "ok", "a file with its checksum")
+    check(fsReadAllString(file.cstr()).equals(&data), "the file holds the body")
+    check(!files.exists(&part), "no .part is left")
+    files.removeFile(&file)
+
+    local upper = digestOf(&String("hello again")).toUpperAscii()
+    local again = format("{}/again", dir)
+    heard.hits.clear()
+    expect(toldFile(fileIn(ctx, &at("/cut-once"), &again, &upper, 100, &within)), "ok", "a second attempt starts an empty file")
+    check(fsReadAllString(again.cstr()).equals("hello again"), "nothing of the first attempt stays")
+
+    local wrong = digestOf(&String("something else"))
+    local refused = toldFile(fileIn(ctx, &at("/ok"), &file, &wrong, 100, &within))
+    local have = digestOf(&String("hello"))
+    expect(refused, format("it has sha256 {}", &have).asStr(), "a wrong checksum")
+    check(!files.exists(&file) && !files.exists(&part), "a refused file is not kept")
+    local none = String()
+    check(!toldFile(fileIn(ctx, &at("/ok"), &file, &none, 100, &within)).equals("ok"), "a file without a checksum is refused")
+    expect(toldFile(fileIn(ctx, &at("/big"), &file, &sum, 1000, &within)), "it is larger than 1000 bytes", "a file over the limit")
+    check(!files.exists(&file) && !files.exists(&part), "a file over the limit is not kept")
+}
+
+fn tlsCases(ctx: *FiberContext, trusted: u16, other: u16, unknown: u16, heard: *Heard) {
+    local within = limits()
+    local at = |port: u16, path: str| format("https://localhost:{}{}", port as u32, path)
+    local refused = "TLS handshake or certificate check failed"
+
+    expect(get(ctx, &at(trusted, "/ok"), &within), "hello", "https with a trusted certificate")
+    expect(get(ctx, &at(trusted, "/big"), &within), big().asStr(), "a large body over https")
+    expect(get(ctx, &at(other, "/ok"), &within), refused, "a certificate for another name")
+    expect(get(ctx, &at(unknown, "/ok"), &within), refused, "a certificate that nobody trusts")
+    local address = format("https://127.0.0.1:{}/ok", trusted as u32)
+    expect(get(ctx, &address, &within), refused, "a certificate that does not name the address")
+    expect(get(ctx, &at(trusted, "/downgrade"), &within), "a redirect from https to http is refused", "https to http")
+    check(hitsOf(heard, "/never") == 0, "the http server was not asked")
+}
+
+fn timeCases(ctx: *FiberContext, port: u16) {
+    local url = format("http://127.0.0.1:{}/stall", port as u32)
+    local within = limits()
+    within.attempts = 1
+    within.idleMs = 100
+    local start = nowMs()
+    expect(get(ctx, &url, &within), "connection failed, closed or timed out", "a server that says nothing")
+    check(nowMs() - start < 5000, "the idle limit ends the wait")
+    within = limits()
+    within.totalMs = 100
+    start = nowMs()
+    expect(get(ctx, &url, &within), "connection failed, closed or timed out", "the total limit")
+    check(nowMs() - start < 5000, "the total limit ends the attempts")
+
+    local ip = String("127.0.0.1")
+    local listener = listenTcp(ctx, ip, 0).unwrap()
+    local free = listener.port()
+    listener.close()
+    local refused = format("http://127.0.0.1:{}/", free as u32)
+    expect(get(ctx, &refused, &limits()), "could not connect", "nothing listens")
+}
+
+/// Appends `value` as `bytes` little-endian bytes.
+fn le(out: *String, value: u64, bytes: u32) {
+    for i in 0..bytes { out.push(((value >> (8 * i as u64)) & 0xff) as u8) }
+}
+
+/// A ZIP archive of one stored file (https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT, sections 4.3.7 to 4.3.16).
+fn zipOf(name: str, data: str) -> String {
+    local body = String(data)
+    local crc = crc32(body.ptr, body.length()) as u64
+    local size = body.length() as u64
+    local out = String("PK\x03\x04")
+    le(&out, 20, 2)
+    le(&out, 0, 8)                  // flags, method, time, date
+    le(&out, crc, 4)
+    le(&out, size, 4)
+    le(&out, size, 4)
+    le(&out, name.len as u64, 2)
+    le(&out, 0, 2)
+    out.append(name)
+    out.append(&body)
+    local central = out.length() as u64
+    out.append("PK\x01\x02")
+    le(&out, 20, 2)
+    le(&out, 20, 2)
+    le(&out, 0, 8)
+    le(&out, crc, 4)
+    le(&out, size, 4)
+    le(&out, size, 4)
+    le(&out, name.len as u64, 2)
+    le(&out, 0, 12)                 // extra, comment, disk, attributes
+    le(&out, 0, 4)                  // offset of the local header
+    out.append(name)
+    local length = out.length() as u64 - central
+    out.append("PK\x05\x06")
+    le(&out, 0, 4)
+    le(&out, 1, 2)
+    le(&out, 1, 2)
+    le(&out, length, 4)
+    le(&out, central, 4)
+    le(&out, 0, 2)
+    return out
+}
+
+fn tarGz(name: str, link: str) -> String {
+    local w = tar.Writer()
+    local data = String("evil")
+    local first = String("good")
+    w.addFile(&first, &data, 420, 0)
+    if link.len > 0 {
+        local at = String("link")
+        local to = String(link)
+        w.addSymlink(&at, &to, 0)
+    }
+    local path = String(name)
+    w.addFile(&path, &data, 420, 0)
+    local plain = w.finish()
+    return gzip(&plain, 6)
+}
+
+/// A release archive is checked against checksums.txt and still not trusted with where its files go.
+fn archiveCases(dir: *String) {
+    local dest = format("{}/unpacked", dir)
+    local outside = format("{}/evil", dir)
+    files.removeAll(&dest)
+    files.removeFile(&outside)
+    local absolute = format("{}/evil", dir)
+    local bad = Vec<String>()
+    bad.push(tarGz("../evil", ""))
+    bad.push(tarGz(absolute.asStr(), ""))
+    bad.push(tarGz("a/../../evil", ""))
+    bad.push(zipOf("../evil", "evil"))
+    bad.push(zipOf("a\\..\\..\\evil", "evil"))
+    for archive in bad {
+        check(unpack(archive, &dest).isErr(), "an archive with a name outside is refused")
+        check(!files.exists(&outside) && !files.exists(&format("{}/good", &dest)), "a refused archive writes nothing")
+    }
+    check(unpack(&tarGz("link/evil", ".."), &dest).isOk(), "an archive with a link unpacks")
+    check(!files.exists(&outside), "a link is not followed out of the destination")
+    check(files.exists(&format("{}/link/evil", &dest)), "the link was not made")
+    check(unpack(&zipOf("good", "evil"), &dest).isOk(), "a ZIP unpacks")
+    files.removeAll(&dest)
+}
+
+@entry fn main(argc: i32, argv: **u8) -> i32 {
+    local args = fromArgv(argc, argv)
+    local dir = args.get(1).clone()
+    archiveCases(&dir)
+    trustSetBundle(format("{}/roots.pem", &dir).cstr())
+
+    local ctx = FiberContext()
+    local heads = String()
+    local hits = Vec<String>()
+    local plain = listenTcp(&ctx, String("127.0.0.1"), 0).unwrap()
+    local heard = Heard { heads: &heads, plainPort: plain.port(), hits: &hits }
+    local certificate = |name: str| listenTls(&ctx, String("127.0.0.1"), 0, format("{}/{}.pem", &dir, name), format("{}/{}.key", &dir, name)).unwrap()
+    local trusted = certificate("trusted")
+    local other = certificate("other")
+    local unknown = certificate("unknown")
+
+    ctx.spawn(|| { servePlain(&ctx, &plain, &heard) })
+    ctx.spawn(|| { serveTls(&ctx, &trusted, &heard) })
+    ctx.spawn(|| { serveTls(&ctx, &other, &heard) })
+    ctx.spawn(|| { serveTls(&ctx, &unknown, &heard) })
+    local done = false
+    ctx.spawn(|| {
+        plainCases(&ctx, &dir, plain.port(), &heard)
+        tlsCases(&ctx, trusted.port(), other.port(), unknown.port(), &heard)
+        timeCases(&ctx, plain.port())
+        plain.close()
+        trusted.close()
+        other.close()
+        unknown.close()
+        done = true
+    })
+    ctx.run()
+    check(done, "every case ran to its end")
+    println("download: {} failed", failed)
+    return failed == 0 ? 0 : 1
+}

@@ -90,9 +90,9 @@ jobs:
           set -euo pipefail
           exe=; [ "$OS" = windows ] && exe=.exe
           mkdir -p stage dist
-          # The newest released xl drives the build (`xl build` runs the released xlc itself): every xl is compiled by means of
-          # the previous one.
-          (cd src && xl build main.xl "-DxlVersion=\"$VERSION\"" -O2 -o "../stage/xl$exe")
+          # The bootstrap xl pinned in scripts/build.sh installs the packages and builds with the released xlc: every xl is
+          # compiled by means of an earlier one.
+          scripts/build.sh "-DxlVersion=\"$VERSION\"" -O2 -o "stage/xl$exe"
           # Strip the symbol table: the names of every internal function would otherwise ship (~900 entries, ~11% of the file).
           # Linux and macOS keep only what the dynamic loader needs (`strip` of binutils, `strip` of the Xcode tools, which keeps
           # the ad-hoc code signature valid on arm64); xlc's linker writes no symbol table into a Windows executable.

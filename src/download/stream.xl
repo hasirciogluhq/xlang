@@ -1,0 +1,76 @@
+// One connection to a server, over TCP or over TLS with a checked certificate (the trusted roots of the OS, as xl-xls reads
+// them), as the byte stream xl-http reads and writes. Each wait has a limit. It moves bytes and knows nothing of HTTP.
+from "std" import String, Result
+from "github.com/hasirciogluhq/xl-fiber/runtime" import FiberContext
+from "github.com/hasirciogluhq/xl-fiber/fiber" import ERR_TIMED_OUT
+from "github.com/hasirciogluhq/xl-fiber/net" import TcpStream, TlsStream, connectTcp, connectTls, ERR_NOT_FOUND, ERR_ADDRESS, ERR_TLS, ERR_CERT
+from "github.com/hasirciogluhq/xl-http" import ByteStream, Url
+from "rules" import DownloadError
+
+export class NetStream {
+    ctx: *FiberContext
+    tcp: *TcpStream         // one of the two is set
+    tls: *TlsStream
+    idleMs: i64             // for each read and write
+
+    fn init(self, ctx: *FiberContext, tcp: *TcpStream, tls: *TlsStream, idleMs: i64) {
+        self.ctx = ctx
+        self.tcp = tcp
+        self.tls = tls
+        self.idleMs = idleMs
+    }
+
+    fn drop(self) {
+        if self.tcp != nil { delete self.tcp }
+        if self.tls != nil { delete self.tls }
+    }
+}
+
+impl ByteStream for NetStream {
+    fn read(self, into: *String, max: usize) -> Result<usize, i32> {
+        local answer: Result<usize, i32> = Result.Err(ERR_TIMED_OUT)
+        self.ctx.timeout(self.idleMs, || { answer = self.tls != nil ? self.tls.read(into, max) : self.tcp.read(into, max) })
+        return answer
+    }
+
+    fn write(self, data: str) -> Result<usize, i32> {
+        local bytes = String(data)
+        local answer: Result<usize, i32> = Result.Err(ERR_TIMED_OUT)
+        self.ctx.timeout(self.idleMs, || { answer = self.tls != nil ? self.tls.write(&bytes) : self.tcp.write(&bytes) })
+        return answer
+    }
+}
+
+/// Connects to the host of `url` within `connectMs`, the TLS handshake included. The caller deletes the stream.
+export fn openStream(ctx: *FiberContext, url: *Url, connectMs: i64, idleMs: i64) -> Result<*NetStream, DownloadError> {
+    local code: i32 = ERR_TIMED_OUT
+    local plain: *TcpStream = nil
+    local secure: *TlsStream = nil
+    ctx.timeout(connectMs, || {
+        if url.https {
+            local made = connectTls(ctx, url.host.clone(), url.port)
+            if made.isErr() {
+                code = made.unwrapErr()
+                return
+            }
+            secure = new TlsStream(nil)
+            *secure = made.unwrap()
+            return
+        }
+        local made = connectTcp(ctx, url.host.clone(), url.port)
+        if made.isErr() {
+            code = made.unwrapErr()
+            return
+        }
+        plain = new TcpStream(ctx, -1)
+        *plain = made.unwrap()
+    })
+    if plain == nil && secure == nil {
+        switch code {
+            case ERR_NOT_FOUND, ERR_ADDRESS { return Result.Err(DownloadError.Dns) }
+            case ERR_TLS, ERR_CERT { return Result.Err(DownloadError.Tls) }
+            default { return Result.Err(DownloadError.Connect) }
+        }
+    }
+    return Result.Ok(new NetStream(ctx, plain, secure, idleMs))
+}

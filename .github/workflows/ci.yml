@@ -1,8 +1,9 @@
 name: ci
 
 # Builds `xl` from src/ and runs test/run.sh on every host a release ships for: every command against a real compiler, local git
-# repositories and a release mirror, without the network. The build itself is driven by the newest released `xl` (`xl build`, which
-# runs the released `xlc`): every xl is compiled by means of the previous one.
+# repositories and a release mirror, without the network. The build itself is driven by a released earlier `xl`, pinned in
+# scripts/build.sh, which installs the packages of xlang.lock and runs the released `xlc`: every xl is compiled by means of an
+# earlier one.
 #
 # The toolchain comes from GitHub releases: the `xl` tool (by its
 # release's install script, binary only), the compiler `xlc` and the stdlib, each the newest stable release, or the newest pre-release
@@ -70,17 +71,20 @@ jobs:
           xlc-version: ${{ inputs.xlc_version }}
           std-version: ${{ inputs.std_version }}
       - name: xlc --check main.xl
-        working-directory: src
         env:
           STD: ${{ steps.toolchain.outputs.std }}
-        run: xlc main.xl -M "std=$STD" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+        run: scripts/build.sh --plain xlc "$STD" --check --target ${{ matrix.target }}
       - name: xlc --check of the examples
         env:
           STD: ${{ steps.toolchain.outputs.std }}
+        # An example that uses a package gets it at the version xl itself is locked to.
         run: |
+          roots=$(scripts/build.sh --roots)
+          modules=()
+          while IFS= read -r line; do modules+=(-M "$line"); done <<<"$roots"
           for f in examples/*/main.xl; do
             echo "$f"
-            xlc "$f" -M "std=$STD" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
+            xlc "$f" -M "std=$STD" "${modules[@]}" --import std -DfeatureDefaultAllocator=true --check --target ${{ matrix.target }}
           done
 
   test:
@@ -102,14 +106,13 @@ jobs:
           xl-version: ${{ inputs.xl_version }}
           xlc-version: ${{ inputs.xlc_version }}
           std-version: ${{ inputs.std_version }}
-      # The newest released xl drives the build; XLC/XLANG_STD name the released compiler and stdlib (the install script no longer
-      # installs a toolchain, so the active pair of toolchain.toml does not exist here).
+      # The pinned bootstrap xl drives the build; XLC/XLANG_STD name the released compiler and stdlib (no toolchain is installed
+      # here, so the bootstrap has no active pair of its own).
       - name: Build xl
-        working-directory: src
         env:
           XLC: ${{ steps.toolchain.outputs.xlc-bin }}
           XLANG_STD: ${{ steps.toolchain.outputs.std }}
-        run: xl build main.xl -o "../xl$([ "$RUNNER_OS" = Windows ] && echo .exe || true)"
+        run: scripts/build.sh -o "xl$([ "$RUNNER_OS" = Windows ] && echo .exe || true)"
       - name: test/run.sh
         timeout-minutes: 15      # a test that hangs must not hold a runner for six hours
         env:

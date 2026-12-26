@@ -91,12 +91,14 @@ The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xla
 
 ## Build from source
 
-`xl` is written in xlang (`src/`, layout in [src/README.md](src/README.md)); the compiler is [`xlc`](https://github.com/hasirciogluhq/xlc), built in its own repository. With an installed `xl` and its toolchain (`xl env src/main.xl` prints the paths of the compiler and the stdlib):
+`xl` is written in xlang (`src/`, layout in [src/README.md](src/README.md)); the compiler is [`xlc`](https://github.com/hasirciogluhq/xlc), built in its own repository. `xl` uses packages (`xlang.toml`, `xlang.lock`), so a released earlier `xl` builds the new one: `scripts/build.sh` downloads that release once, checks its SHA-256, installs the packages with it and builds. `XLC` and `XLANG_STD` name the compiler and the stdlib, else the active ones are used:
 
 ```bash
-xl build src/main.xl '-DxlVersion="1.0.0-dev"' -O2 -o xl
+scripts/build.sh '-DxlVersion="1.0.0-dev"' -O2 -o xl
 test/run.sh ./xl <xlc> <std>
 ```
+
+If that release does not work, the compiler and git are enough: `scripts/build.sh --plain <xlc> <std> -o xl` clones the packages at the commits of `xlang.lock` and passes them to `xlc` with `-M`. Once the packages are there, neither way uses the network.
 
 ## Status
 

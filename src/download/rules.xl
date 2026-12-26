@@ -1,0 +1,177 @@
+// The rules of a download that need no network: why one failed, which failures are tried again, and where a redirect leads
+// (RFC 9110 section 15.4, https://www.rfc-editor.org/rfc/rfc9110#section-15.4; reference resolution of RFC 3986 section 5.2,
+// https://www.rfc-editor.org/rfc/rfc3986#section-5.2).
+from "std" import String, Vec, Result, split, format
+from "std/testing" import assert
+from "github.com/hasirciogluhq/xl-http" import Url
+
+export enum DownloadError {
+    Url                     // not an http:// or https:// URL
+    Dns
+    Connect
+    Tls                     // the handshake, or a certificate that is not trusted for the host
+    Io                      // the connection failed, ended early or stalled
+    Protocol                // no valid HTTP/1.1
+    HeadTooLarge
+    Redirect                // too many of them, or a Location that leads nowhere
+    Downgrade               // a redirect from https to http
+    Status(u16)             // an answer that is no success
+    TooLarge(u64)           // more than this many bytes
+    Checksum(String)        // the SHA-256 that the bytes have
+    Write(String)           // this file
+}
+
+/// The text of `e` for a message.
+export fn errorText(e: *DownloadError) -> String {
+    switch *e {
+        case DownloadError.Url { return String("invalid URL (only http:// and https:// are supported)") }
+        case DownloadError.Dns { return String("host name could not be resolved") }
+        case DownloadError.Connect { return String("could not connect") }
+        case DownloadError.Tls { return String("TLS handshake or certificate check failed") }
+        case DownloadError.Io { return String("connection failed, closed or timed out") }
+        case DownloadError.Protocol { return String("malformed response") }
+        case DownloadError.HeadTooLarge { return String("response header too large") }
+        case DownloadError.Redirect { return String("too many redirects or an unusable Location") }
+        case DownloadError.Downgrade { return String("a redirect from https to http is refused") }
+        case DownloadError.Status(status) { return format("HTTP {}", status as u32) }
+        case DownloadError.TooLarge(max) { return format("it is larger than {} bytes", max) }
+        case DownloadError.Checksum(have) { return format("it has sha256 {}", &have) }
+        case DownloadError.Write(path) { return format("could not write {}", &path) }
+    }
+}
+
+/// Whether another attempt can end otherwise. A download only reads (GET), so asking again changes nothing on the server. A host
+/// that is unknown, a certificate that is refused and an answer of the server stay what they are.
+export fn isTransient(e: *DownloadError) -> bool {
+    switch *e {
+        case DownloadError.Connect, DownloadError.Io { return true }
+        case DownloadError.Url, DownloadError.Dns, DownloadError.Tls, DownloadError.Protocol, DownloadError.HeadTooLarge,
+            DownloadError.Redirect, DownloadError.Downgrade, DownloadError.Status, DownloadError.TooLarge, DownloadError.Checksum,
+            DownloadError.Write {
+            return false
+        }
+    }
+}
+
+#if test
+@test fn onlyABrokenConnectionIsTriedAgain() {
+    local io = DownloadError.Io
+    local connect = DownloadError.Connect
+    local tls = DownloadError.Tls
+    local status = DownloadError.Status(503)
+    assert!(isTransient(&io) && isTransient(&connect))
+    assert!(!isTransient(&tls) && !isTransient(&status))
+    assert!(errorText(&status).equals("HTTP 503"))
+}
+#endif
+
+export fn isRedirect(status: u16) -> bool {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+/// The URL a `Location` of the answer to `base` names. A redirect from https to http is refused: what follows would travel in the
+/// clear and could be changed by anyone on the way. User info is dropped, so a Location cannot make xl send a password.
+export fn redirected(base: *Url, location: *String) -> Result<Url, DownloadError> {
+    local next = resolved(base, location)?
+    if base.https && !next.https { return Result.Err(DownloadError.Downgrade) }
+    return Result.Ok(next)
+}
+
+fn resolved(base: *Url, location: *String) -> Result<Url, DownloadError> {
+    local lower = location.toLowerAscii()
+    local full = String()
+    if lower.startsWith("http://") || lower.startsWith("https://") {
+        full = location.clone()
+    } else if location.startsWith("//") {
+        full = format("{}:{}", base.https ? "https" : "http", location)
+    } else {
+        local cut = location.find("#")
+        local ref = cut < 0 ? location.clone() : location.slice(0, cut as usize)
+        local q = ref.find("?")
+        local path = q < 0 ? ref.clone() : ref.slice(0, q as usize)
+        // A `:` before the first `/` is another scheme (RFC 3986 section 4.2).
+        local colon = path.find(":")
+        local slash = path.find("/")
+        if colon >= 0 && (slash < 0 || colon < slash) { return Result.Err(DownloadError.Redirect) }
+        full = base.origin()
+        local own = base.path()
+        if path.length() == 0 {
+            if q < 0 { full = base.toString() } else { full.append(&own) }
+        } else {
+            local merged = String()
+            if !path.startsWith("/") { merged.append(own.slice(0, own.findLast("/") as usize + 1).asStr()) }
+            merged.append(&path)
+            local clean = withoutDots(&merged)
+            full.append(&clean)
+        }
+        if q >= 0 { full.append(ref.slice(q as usize, ref.length() - q as usize).asStr()) }
+    }
+    switch Url.parse(&full) {
+        case Result.Ok(url) { return Result.Ok(url) }
+        case Result.Err(_) { return Result.Err(DownloadError.Redirect) }
+    }
+}
+
+/// `path`, which starts with `/`, with its `.` and `..` segments applied (RFC 3986 section 5.2.4); `..` above the root stays there.
+fn withoutDots(path: *String) -> String {
+    local parts = split(path.asStr(), "/")
+    local kept: Vec<String> = Vec<String>()
+    for part, i in parts {
+        local last = i + 1 == parts.length()
+        if part.equals(".") || part.equals("..") {
+            if part.equals("..") && kept.length() > 1 { kept.pop() }
+            if last { kept.push(String()) }          // `a/.` and `a/..` keep the trailing slash
+        } else {
+            kept.push(part.clone())
+        }
+    }
+    local out = String()
+    for part, i in kept {
+        if i > 0 { out.append("/") }
+        out.append(part)
+    }
+    if !out.startsWith("/") { out = format("/{}", &out) }
+    return out
+}
+
+#if test
+fn follow(base: str, location: str) -> String {
+    local start = Url.parse(base).unwrap()
+    local to = String(location)
+    switch redirected(&start, &to) {
+        case Result.Ok(url) { return url.toString() }
+        case Result.Err(e) { return errorText(&e) }
+    }
+}
+
+@test fn aRedirectIsResolvedAgainstTheUrlThatGaveIt() {
+    assert!(follow("https://a.test/x/y?q=1", "https://b.test/z").equals("https://b.test/z"))
+    assert!(follow("https://a.test/x/y", "//b.test/z").equals("https://b.test/z"))
+    assert!(follow("https://a.test/x/y", "/z?k=2#frag").equals("https://a.test/z?k=2"))
+    assert!(follow("https://a.test/x/y", "z").equals("https://a.test/x/z"))
+    assert!(follow("https://a.test/x/y/", "../z").equals("https://a.test/x/z"))
+    assert!(follow("https://a.test/x", "../../../z").equals("https://a.test/z"))
+    assert!(follow("https://a.test/x/y?q=1", "?k=2").equals("https://a.test/x/y?k=2"))
+    assert!(follow("https://a.test/x/y?q=1", "#f").equals("https://a.test/x/y?q=1"))
+    assert!(follow("http://a.test:8080/x", "https://a.test/x").equals("https://a.test/x"))
+}
+
+@test fn aRedirectFromHttpsToHttpIsRefused() {
+    local refused = "a redirect from https to http is refused"
+    assert!(follow("https://a.test/x", "http://a.test/x").equals(refused))
+    assert!(follow("https://a.test/x", "HTTP://b.test/x").equals(refused))
+    assert!(follow("http://a.test/x", "http://b.test/x").equals("http://b.test/x"))
+}
+
+@test fn aLocationThatIsNoHttpUrlLeadsNowhere() {
+    local nowhere = "too many redirects or an unusable Location"
+    assert!(follow("https://a.test/x", "ftp://b.test/x").equals(nowhere))
+    assert!(follow("https://a.test/x", "file:///etc/passwd").equals(nowhere))
+    assert!(follow("https://a.test/x", "/a b").equals(nowhere))
+    assert!(follow("https://a.test/x", "/a\r\nX: y").equals(nowhere))
+}
+
+@test fn userInfoOfALocationIsDropped() {
+    assert!(follow("https://a.test/x", "https://user:secret@b.test/y").equals("https://b.test/y"))
+}
+#endif
