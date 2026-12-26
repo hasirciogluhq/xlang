@@ -60,12 +60,16 @@ bootstrap() {
   if [ ! -x "$dir/xl$exe" ]; then
     local asset="xl_${VERSION}_${os}_$arch.$ext" want have
     want=$(pinned "${os}_$arch.$ext") || die "no xl release for $os $arch; use --plain"
-    mkdir -p "$dir"
+    # `set -e` does not reach into the $(...) that calls this function, so every step says when it failed.
+    mkdir -p "$dir" || die "cannot create $dir"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      -o "$dir/$asset" "https://github.com/hasirciogluhq/xlang/releases/download/v$VERSION/$asset"
+      -o "$dir/$asset" "https://github.com/hasirciogluhq/xlang/releases/download/v$VERSION/$asset" || die "could not download $asset"
     have=$(sha "$dir/$asset")
     [ "$have" = "$want" ] || { rm -f "$dir/$asset"; die "$asset has sha256 $have, expected $want"; }
-    if [ "$ext" = zip ]; then unzip -q -o "$dir/$asset" "xl$exe" -d "$dir"; else tar -xzf "$dir/$asset" -C "$dir" xl; fi
+    # Git Bash may have no unzip, and its GNU tar reads no ZIP; the tar.exe of Windows (bsdtar) does.
+    local tar=tar
+    if [ "$os" = windows ]; then tar=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe; fi
+    "$tar" -xf "$(native "$dir/$asset")" -C "$(native "$dir")" "xl$exe" || die "could not unpack $asset"
     rm -f "$dir/$asset"
   fi
   printf '%s' "$dir/xl$exe"
@@ -88,10 +92,11 @@ roots() {
         if [ ! -d "$dir" ]; then
           dir="$root/.xlang/plain/$name@$version"
           if [ ! -d "$dir" ]; then
-            git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" "$value" "$dir" >&2
+            git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" "$value" "$dir" >&2 ||
+              die "could not clone $name $version"
           fi
           local at
-          at=$(git -C "$dir" rev-parse HEAD)
+          at=$(git -C "$dir" rev-parse HEAD) || die "$dir is no git clone; delete it"
           [ "$at" = "$commit" ] || die "$name $version is commit $at, xlang.lock names $commit (in $dir)"
         fi
         if grep -q '^root *= *"src"' "$dir/xlang.toml" 2>/dev/null; then dir="$dir/src"; fi
