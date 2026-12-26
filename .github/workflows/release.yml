@@ -1,10 +1,14 @@
 name: release
 
 # Publishes a release of `xl`. release-please.yml dispatches it on the tag it made, whose GitHub release is a draft until this
-# workflow has uploaded every asset; a version tag pushed by hand starts it too. The ci workflow runs first, then xl is built with the tag's version on
-# every host and attached to a GitHub release as `xl_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows, the binary at the archive root)
-# with the install scripts (`install.sh`, `install.ps1`, taken from the tag) and `checksums.txt` (sha256sum format, every asset).
-# `xl self-update` and the install scripts read exactly these names (xlang-docs/compiler/install.md).
+# workflow has uploaded every asset; a version tag pushed by hand starts it too. The tagged commit must have passed the ci workflow:
+# the run of its push to main counts (waited for when it is still going), otherwise ci runs here first. Then xl is built with the
+# tag's version and attached to a GitHub release as `xl_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows, the binary at the archive
+# root) with the install scripts (`install.sh`, `install.ps1`, taken from the tag) and `checksums.txt` (sha256sum format, every
+# asset). `xl self-update` and the install scripts read exactly these names (xlang-docs/compiler/install.md).
+#
+# No release job needs a macOS arm64 runner, which GitHub often cannot provide for a long time: xlc writes and ad-hoc signs Mach-O
+# itself, so darwin-arm64 is cross-built on an Intel Mac, where `codesign` checks the signature. ci runs the suite on arm64.
 #
 # Tags: vMAJOR.MINOR.PATCH is a stable release; a tag with a `-suffix` (v1.0.0-rc.1) is marked a pre-release.
 # Can also be re-run for an existing tag from the Actions tab.
@@ -31,10 +35,14 @@ jobs:
   meta:
     name: Resolve tag
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      tested: ${{ steps.ci.outputs.tested }}
     steps:
       - id: meta
         shell: bash
@@ -51,15 +59,40 @@ jobs:
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
+      - id: ci
+        name: Has ci passed for this commit on main?
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$sha" --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')
+          tested=false
+          while [ -n "$run" ]; do
+            state=$(gh run view "$run" -R "$GITHUB_REPOSITORY" --json status,conclusion --jq '.status + " " + .conclusion')
+            case "$state" in
+              "completed success") tested=true; break ;;
+              completed*) break ;;
+            esac
+            sleep 30
+          done
+          echo "commit $sha: ci run '$run', tested=$tested"
+          echo "tested=$tested" >>"$GITHUB_OUTPUT"
 
   test:
     name: Test
     needs: meta
+    if: needs.meta.outputs.tested != 'true'
     uses: ./.github/workflows/ci.yml
 
   build:
     name: build (${{ matrix.os }}-${{ matrix.arch }})
     needs: [meta, test]
+    # A skipped `test` would skip this job too without a condition of its own.
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
@@ -68,7 +101,7 @@ jobs:
           - { runner: ubuntu-24.04, os: linux, arch: amd64 }
           - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
           - { runner: macos-15-intel, os: darwin, arch: amd64 }
-          - { runner: macos-15, os: darwin, arch: arm64 }
+          - { runner: macos-15-intel, os: darwin, arch: arm64, target: aarch64-apple-darwin }
           - { runner: windows-2025, os: windows, arch: amd64 }
     defaults:
       run:
@@ -84,6 +117,7 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
           XLC: ${{ steps.toolchain.outputs.xlc-bin }}
           XLANG_STD: ${{ steps.toolchain.outputs.std }}
         run: |
@@ -92,7 +126,7 @@ jobs:
           mkdir -p stage dist
           # The bootstrap xl pinned in scripts/build.sh installs the packages and builds with the released xlc: every xl is
           # compiled by means of an earlier one.
-          scripts/build.sh "-DxlVersion=\"$VERSION\"" -O2 -o "stage/xl$exe"
+          scripts/build.sh "-DxlVersion=\"$VERSION\"" -O2 ${TARGET:+--target "$TARGET"} -o "stage/xl$exe"
           # Strip the symbol table: the names of every internal function would otherwise ship (~900 entries, ~11% of the file).
           # Linux and macOS keep only what the dynamic loader needs (`strip` of binutils, `strip` of the Xcode tools, which keeps
           # the ad-hoc code signature valid on arm64); xlc's linker writes no symbol table into a Windows executable.
@@ -100,9 +134,16 @@ jobs:
             linux) strip --strip-all "stage/xl" ;;
             darwin) strip "stage/xl" ;;
           esac
-          # The binary that is published must pass the whole suite and report the tag's version.
-          ./stage/xl$exe version | grep -qx "$VERSION"
-          test/run.sh "./stage/xl$exe" "$(command -v xlc)" "${{ steps.toolchain.outputs.std }}"
+          if [ -z "$TARGET" ]; then
+            # The binary that is published must pass the whole suite and report the tag's version.
+            [ "$(./stage/xl$exe version)" = "$VERSION" ]
+            test/run.sh "./stage/xl$exe" "$(command -v xlc)" "${{ steps.toolchain.outputs.std }}"
+          else
+            # A cross-built binary cannot run here. Apple silicon starts it only with a valid signature.
+            [[ "$(file stage/xl)" == *"executable arm64"* ]]
+            codesign --verify --strict --verbose=2 stage/xl
+            grep -aqF "$VERSION" stage/xl
+          fi
           name="xl_${VERSION}_${OS}_${ARCH}"
           if [ "$OS" = windows ]; then
             (cd stage && 7z a -tzip -bd -bso0 "../dist/$name.zip" "xl$exe")
@@ -118,6 +159,7 @@ jobs:
   publish:
     name: Publish ${{ needs.meta.outputs.tag }}
     needs: [meta, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
