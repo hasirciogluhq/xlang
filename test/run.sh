@@ -881,6 +881,13 @@ run "$xl" run "$hello" installed
 expect "run with the installed toolchain" 1 "arg 1 = installed"
 run "$xl" env --json "$hello"
 expect "env names the installed tags" 0 "\"xlcTag\":\"$tag\""
+mkdir -p "$mirror/hasirciogluhq/xlc/v0.0.2" "$mirror/hasirciogluhq/xl-std/v0.0.2"
+run "$xl" lc install
+expect "lc install skips a release without files" 0 "skipping v0.0.2"
+expect "and keeps the published one" 0 "active: xlc $tag"
+run "$xl" std install
+expect "std install skips a release without files" 0 "skipping v0.0.2"
+rmdir "$mirror/hasirciogluhq/xlc/v0.0.2" "$mirror/hasirciogluhq/xl-std/v0.0.2"
 run "$xl" lc install v9
 expect "lc install of a missing tag is E0744" 1 "E0744"
 run "$xl" std install v9
@@ -1384,6 +1391,18 @@ run "$work/bin/xl$EXE" self-update
 expect "self-update refuses a binary of another version" 1 "E0793"
 run "$work/bin/xl$EXE" version
 expect "the refused update leaves xl in place" 0 "$version"
+
+# A tag exists before its release has files: the newest published one is taken instead, and only a few are passed over.
+mkdir -p "$mirror/hasirciogluhq/xlang/v99.1.0"
+run "$work/bin/xl$EXE" self-update --check
+expect "self-update skips a release without files" 0 "skipping v99.1.0"
+expect "and offers the one before it" 0 "v99.0.0 is available"
+run "$work/bin/xl$EXE" self-update v99.1.0
+expect "a named release without files is an error" 1 "has no checksums.txt"
+mkdir -p "$mirror/hasirciogluhq/xlang/v99.1.1" "$mirror/hasirciogluhq/xlang/v99.1.2" "$mirror/hasirciogluhq/xlang/v99.1.3"
+run "$work/bin/xl$EXE" self-update --check
+expect "self-update gives up after a few releases without files" 1 "E0791"
+rm -r "$mirror/hasirciogluhq/xlang/v99.1.1" "$mirror/hasirciogluhq/xlang/v99.1.2" "$mirror/hasirciogluhq/xlang/v99.1.3"
 
 # The real 99.0.0: xl built from this checkout with that version.
 run "$root/scripts/build.sh" --plain "$xlc" "$std" '-DxlVersion="99.0.0"' -o "$(native "$work/pack/xl/xl$EXE")"

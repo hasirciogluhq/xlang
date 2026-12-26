@@ -28,7 +28,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `core/scan.xl` | the TOML subset xl reads: keys, strings, inline tables, one-line string arrays |
 | `core/suggest.xl` | "did you mean": the known name closest to a mistyped one |
 | `core/store.xl` | atomic file writes (temporary file, then rename) |
-| `core/release.xl` | GitHub release assets (or `$XLANG_MIRROR`), `checksums.txt` verification, `.tar.gz`/`.zip` unpacking |
+| `core/release.xl` | GitHub release assets (or `$XLANG_MIRROR`), `checksums.txt` verification, choice of the newest published release, `.tar.gz`/`.zip` unpacking |
 | `core/version.xl` | `VERSION` from `-DxlVersion` |
 | `download/fetch.xl` | downloads of `xl`: a document into memory, or a file checked against its SHA-256; redirects, retries, time and size limits |
 | `download/stream.xl` | one TCP or TLS connection (xl-fiber) as the byte stream of xl-http, with a limit on every wait |

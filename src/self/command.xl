@@ -3,7 +3,8 @@
 //   self-update [tag] [--check] [--force]
 //
 // Without a tag the newest stable release is taken; a pre-release xl (such as 1.0.0-rc.1) takes the newest release of any kind, and
-// while the repository has no stable release every xl takes the newest pre-release. `--check` only reports whether one is newer; `--force` installs even when it is
+// while the repository has no stable release every xl takes the newest pre-release. A tag whose release has no files yet is passed
+// over (`core/release.xl` pickPublished). `--check` only reports whether one is newer; `--force` installs even when it is
 // not (a downgrade, or reinstalling the same version). The asset `xl_<ver>_<os>_<arch>.tar.gz` (`.zip` on Windows) is checked against
 // the release's `checksums.txt`, unpacked next to the running binary, run once with `--version`, then renamed over it: a rename in one
 // directory is atomic, so an interrupted update leaves the old xl. Windows cannot replace a running executable but can rename it, so
@@ -12,9 +13,9 @@
 from "std" import String, Vec, Option, Result, println, format, trim, files
 from "std/os/process" import executable, id as processId
 from "../core/problem" import Problem, Done, done, fail, finish
-from "../core/tag" import Tag, pick, bare
+from "../core/tag" import Tag, bare
 from "../core/host" import osName, archName, join, joinS, parent, exe
-from "../core/release" import releaseTags, fetchAsset, unpack, ARCHIVE
+from "../core/release" import releaseTags, pickPublished, fetchAsset, unpack, ARCHIVE
 from "../core/proc" import Line, capture
 from "../core/version" import VERSION
 from "std" import semverCompare
@@ -95,11 +96,7 @@ fn selfUpdate(args: *Vec<String>) -> Done {
     local mine = String(VERSION)
     local current = Tag(&mine)
     // A pre-release xl follows pre-releases as well; a stable one takes stable releases, or pre-releases while there is none.
-    local tag = String()
-    switch pick(&tags, &o.spec, !current.stable()) {
-        case Result.Ok(t) { tag = t.clone() }
-        case Result.Err(e) { tag = pick(&tags, &o.spec, true)? }
-    }
+    local tag = pickPublished(REPO, &tags, &o.spec, !current.stable())?
     local offered = Tag(&tag)
     local newer = semverCompare(offered.version, current.version) > 0
     if o.check {

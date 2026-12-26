@@ -4,12 +4,12 @@
 // Assets come from `https://github.com/<repository>/releases/download/<tag>/<asset>`. `$XLANG_MIRROR` replaces GitHub with a
 // directory laid out as `<mirror>/<repository>/<tag>/<asset>`, whose tag directories are the tags: for machines without access
 // to GitHub and for the tests, which never use the network.
-from "std" import String, Vec, Result, sha256, hexEncode, split, splitAsciiWhitespace, format, fsReadAllString
+from "std" import String, Vec, Option, Result, sha256, hexEncode, split, splitAsciiWhitespace, format, eprintln, fsReadAllString
 from "std" import tar, zip, files
 from "problem" import Problem, Done, done, fail
 from "host" import variable, join, joinS
 from "git" import remoteTags, names
-from "tag" import pick
+from "tag" import pick, bare
 from "github.com/hasirciogluhq/xl-compress" import gunzip
 from "../build/scratch" import scratchDir
 from "../download/fetch" import fetchText, fetchFile
@@ -17,6 +17,7 @@ from "../download/rules" import DownloadError, errorText
 
 define MAX_ARCHIVE = 1073741824      // 1 GiB: the largest archive accepted, packed or unpacked
 define MAX_SUMS = 1048576            // 1 MiB: the largest checksums.txt
+define MAX_SKIPPED = 3               // unpublished tags passed over before giving up
 
 // The archive format of per-OS release assets: `.zip` on Windows, `.tar.gz` elsewhere (the stdlib release is `.tar.gz` everywhere).
 #if os == "windows"
@@ -25,15 +26,38 @@ export define ARCHIVE = "zip"
 export define ARCHIVE = "tar.gz"
 #endif
 
-/// The tag of `repository` that `spec` names: the newest stable fitting it, else the newest pre-release; an empty `spec` takes
-/// the newest of either kind. E0744 when nothing fits.
+/// The tag of `repository` that `spec` names and whose release is published; see `pickPublished`.
 export fn pickRelease(repository: str, spec: *String) -> Result<String, Problem> {
     local tags = releaseTags(repository)?
-    switch pick(&tags, spec, false) {
-        case Result.Ok(t) { return Result.Ok(t.clone()) }
-        case Result.Err(e) { }
+    return pickPublished(repository, &tags, spec, false)
+}
+
+/// The tag among `tags` that `spec` names: the newest stable fitting it, else the newest pre-release (`pre` admits pre-releases
+/// from the start). A tag exists before its files do (release.yml builds them from the tag, and may fail), so a newest tag without
+/// `checksums.txt` is named on stderr and the next older one taken, at most MAX_SKIPPED times. A tag written in full is taken as
+/// it is: fetching it reports what is missing. E0744 when nothing fits, E0791 when no tag tried is published.
+export fn pickPublished(repository: str, tags: *Vec<String>, spec: *String, pre: bool) -> Result<String, Problem> {
+    // Decided on all tags: skipping the only stable release must not move a stable choice to a pre-release.
+    local wider = pre || pick(tags, spec, false).isErr()
+    local tag = pick(tags, spec, wider)?
+    if bare(&tag).equals(&bare(spec)) { return Result.Ok(tag) }
+    local left: Vec<String> = Vec<String>()
+    for t in tags { left.push(t.clone()) }
+    for skipped in 0..=MAX_SKIPPED {
+        if sumsOf(repository, &tag)?.isSome() { return Result.Ok(tag) }
+        if skipped == MAX_SKIPPED { break }
+        local rest: Vec<String> = Vec<String>()
+        for t in &left { if !t.equals(&tag) { rest.push(t.clone()) } }
+        left = rest
+        switch pick(&left, spec, wider) {
+            case Result.Ok(older) {
+                eprintln("skipping {}: it has no checksums.txt yet (not published, or broken); trying {}", &tag, &older)
+                tag = older.clone()
+            }
+            case Result.Err(_) { break }
+        }
     }
-    return pick(&tags, spec, true)
+    return unpublished(repository, &tag)
 }
 
 /// The tags of the release repository `repository` (`owner/name`).
@@ -52,11 +76,16 @@ export fn releaseTags(repository: str) -> Result<Vec<String>, Problem> {
     return Result.Ok(names(&remote))
 }
 
-/// The asset `asset` of the release `tag` in the mirror.
-fn mirrored(mirror: *String, repository: str, tag: *String, asset: *String) -> Result<String, Problem> {
+/// Where the mirror keeps the asset `asset` of the release `tag`.
+fn mirrorPath(mirror: *String, repository: str, tag: *String, asset: *String) -> String {
     local repo = join(mirror, repository)
     local dir = joinS(&repo, tag)
-    local file = joinS(&dir, asset)
+    return joinS(&dir, asset)
+}
+
+/// The asset `asset` of the release `tag` in the mirror.
+fn mirrored(mirror: *String, repository: str, tag: *String, asset: *String) -> Result<String, Problem> {
+    local file = mirrorPath(mirror, repository, tag, asset)
     if !files.exists(&file) {
         return fail<String>("E0791", format("{} is missing", &file), String("check XLANG_MIRROR"))
     }
@@ -83,16 +112,32 @@ export fn verifiedBytes(url: *String, want: *String, max: u64) -> Result<String,
     return Result.Ok(fsReadAllString(file.cstr()))
 }
 
-/// `checksums.txt` of the release `tag`.
-fn checksums(repository: str, tag: *String) -> Result<String, Problem> {
+/// `checksums.txt` of the release `tag`; None when the release has none (GitHub answers 404 for a draft).
+fn sumsOf(repository: str, tag: *String) -> Result<Option<String>, Problem> {
     local name = String("checksums.txt")
     local mirror = variable("XLANG_MIRROR")
-    if mirror.length() > 0 { return mirrored(&mirror, repository, tag, &name) }
+    if mirror.length() > 0 {
+        local file = mirrorPath(&mirror, repository, tag, &name)
+        if !files.exists(&file) { return Result.Ok(Option.None) }
+        return Result.Ok(Option.Some(fsReadAllString(file.cstr())))
+    }
     local url = assetUrl(repository, tag, &name)
     switch fetchText(&url, MAX_SUMS) {
-        case Result.Ok(text) { return Result.Ok(text.clone()) }
-        case Result.Err(e) { return downloadFailed(&url, &e) }
+        case Result.Ok(text) { return Result.Ok(Option.Some(text.clone())) }
+        case Result.Err(e) {
+            local why = &e
+            switch *why {
+                case DownloadError.Status(code) { if code == 404 { return Result.Ok(Option.None) } }
+                default { }
+            }
+            local failed = downloadFailed(&url, why)
+            return Result.Err(failed.unwrapErr())
+        }
     }
+}
+
+fn unpublished(repository: str, tag: *String) -> Result<String, Problem> {
+    return fail<String>("E0791", format("the release {} of {} has no checksums.txt", tag, repository), String("its files are not uploaded yet, or it is broken: try again later or name another version"))
 }
 
 fn mismatch(name: *String, have: *String, want: *String) -> Result<String, Problem> {
@@ -134,7 +179,9 @@ export fn sha256Hex(data: *String) -> String {
 /// for it or the hash differs: nothing unverified is ever installed.
 export fn fetchAsset(repository: str, tag: *String, asset: str) -> Result<String, Problem> {
     local name = String(asset)
-    local sums = checksums(repository, tag)?
+    local found = sumsOf(repository, tag)?
+    if found.isNone() { return unpublished(repository, tag) }
+    local sums = found.unwrap()
     local want = String()
     local binary = format("*{}", &name)      // `sha256sum -b` marks the name with `*`
     for line in split(sums.asStr(), "\n") {
