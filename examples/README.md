@@ -18,6 +18,6 @@ CI type-checks all of them.
 | `https-server/` | a PEM certificate and key |
 | `certificate-inspect/` | a PEM certificate (optional root and CRL) |
 | `jwt-tool/` | a secret, or a JSON Web Key |
-| `archive-tool/` | an input file |
+| `archive-tool/` | an input file; a package (`xl pkg install` in its directory) |
 | `dns-lookup/` | a host name and a resolver (the system's) |
 | `payment/` | nothing; an interface with one implementing class |

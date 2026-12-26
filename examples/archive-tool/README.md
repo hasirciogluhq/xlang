@@ -1,9 +1,11 @@
 # archive-tool
 
-Compresses and decompresses files with DEFLATE in its gzip (RFC 1952) and zlib (RFC 1950) wrappers.
+Compresses and decompresses files with DEFLATE in its gzip (RFC 1952) and zlib (RFC 1950) wrappers, with the package
+[xl-compress](https://github.com/hasirciogluhq/xl-compress). In this directory:
 
 ```
-xl build -o archive-tool examples/archive-tool/main.xl
+xl pkg install
+xl build -o archive-tool main.xl
 ./archive-tool gzip notes.txt notes.txt.gz
 ./archive-tool gunzip notes.txt.gz notes.out
 ./archive-tool zlib notes.txt notes.zz

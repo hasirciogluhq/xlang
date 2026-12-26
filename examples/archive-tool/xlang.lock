@@ -1,0 +1,7 @@
+# xlang.lock: written by `xl pkg`; do not edit.
+
+[[package]]
+name = "github.com/hasirciogluhq/xl-compress"
+version = "v0.1.0"
+commit = "68e185de03214b51c2714342662576727a08df23"
+source = "https://github.com/hasirciogluhq/xl-compress.git"

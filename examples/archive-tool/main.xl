@@ -4,8 +4,9 @@
 //   archive-tool gunzip <in.gz> <out>     decode a gzip file (CRC-32 and length checked)
 //   archive-tool unzlib <in.zz> <out>     decode a zlib stream (Adler-32 checked)
 // The decoders produce at most 64 MiB; a file that inflates to more is refused.
-from "std" import String, Result, CompressError, println, files, fsReadAllString, fsWrite, gzip, gunzip, zlibCompress, zlibDecompress
+from "std" import String, Result, println, files, fsReadAllString, fsWrite
 from "std/os/args" import fromArgv
+from "github.com/hasirciogluhq/xl-compress" import DecodeError, gzip, gunzip, zlibCompress, zlibDecompress
 
 define LEVEL = 6
 define LIMIT = 64 * 1024 * 1024
@@ -14,7 +15,7 @@ fn known(mode: *String) -> bool {
     return mode.equals("gzip") || mode.equals("zlib") || mode.equals("gunzip") || mode.equals("unzlib")
 }
 
-fn convert(mode: *String, data: *String) -> Result<String, CompressError> {
+fn convert(mode: *String, data: *String) -> Result<String, DecodeError> {
     if mode.equals("gzip") { return Result.Ok(gzip(data, LEVEL)) }
     if mode.equals("zlib") { return Result.Ok(zlibCompress(data, LEVEL)) }
     return mode.equals("gunzip") ? gunzip(data, LIMIT) : zlibDecompress(data, LIMIT)
