@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0-rc.16](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.15...v1.0.0-rc.16) (2026-12-26)
+
+
+### Features
+
+* **build:** keep what builds compiled for the next one ([46cfe67](https://github.com/hasirciogluhq/xlang/commit/46cfe67c329a1784269c761d2630f56d46d56c92))
+* **download:** download with xl-fiber and xl-http, built by an earlier release ([1c200de](https://github.com/hasirciogluhq/xlang/commit/1c200de6cc1333834745f63540386f4511f1c89f))
+* **pkg:** store packages once per user ([a11b46a](https://github.com/hasirciogluhq/xlang/commit/a11b46a3cc1514ab8a93cc5e401bd226aa6ec505))
+
+
+### Bug Fixes
+
+* **build:** unpack the bootstrap zip with the tar of Windows ([95bd563](https://github.com/hasirciogluhq/xlang/commit/95bd563afc8ccdb69b22dd7186f52d89d7e7e6d5))
+* **download:** say why a connection failed, and check real HTTPS on Windows CI ([dcc9ced](https://github.com/hasirciogluhq/xlang/commit/dcc9cedd41566e9142d43ee15468be6ce3d41dac))
+
 ## [1.0.0-rc.15](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.14...v1.0.0-rc.15) (2026-12-25)
 
 
