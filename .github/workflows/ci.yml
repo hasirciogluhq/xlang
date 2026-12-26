@@ -119,13 +119,15 @@ jobs:
           STD: ${{ steps.toolchain.outputs.std }}
         run: test/run.sh ./xl "$(command -v xlc)" "$STD"
       # Real HTTPS against GitHub with the certificate store of Windows, which the loopback tests replace by their own roots:
-      # the compiler, then a self-update of a copy of the built xl to the newest release. It needs the network, so it is tried
-      # three times; when it fails here and the tests above passed, read the message of xl for the network or certificate cause.
+      # the compiler, then a self-update of a copy of the built xl to the bootstrap release of scripts/build.sh. Both name a
+      # published release: during a release the newest tag has no assets yet. It needs the network, so it is tried three times;
+      # when it fails here and the tests above passed, read the message of xl for the network or certificate cause.
       - name: HTTPS against GitHub (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 10
         env:
           XLANG_HOME: ${{ runner.temp }}/xl-https
+          XLC_TAG: ${{ steps.toolchain.outputs.xlc-tag }}
         run: |
           retried() {
             for attempt in 1 2 3; do
@@ -138,6 +140,6 @@ jobs:
           }
           mkdir -p "$RUNNER_TEMP/xl-copy"
           cp xl.exe "$RUNNER_TEMP/xl-copy/xl.exe"
-          retried ./xl.exe lc install
-          retried "$RUNNER_TEMP/xl-copy/xl.exe" self-update
+          retried ./xl.exe lc install "$XLC_TAG"
+          retried "$RUNNER_TEMP/xl-copy/xl.exe" self-update "v$(sed -n 's/^VERSION=//p' scripts/build.sh)"
           "$RUNNER_TEMP/xl-copy/xl.exe" version
