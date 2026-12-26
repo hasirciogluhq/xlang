@@ -16,15 +16,15 @@ indirect = true
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-fiber"
-version = "v0.5.0"
-commit = "13752bd27e10658168540b5e4cd4641a166bb99f"
+version = "v0.6.0"
+commit = "8cba32c7bb32be7d47f83a9f80d5bed293cdc837"
 source = "https://github.com/hasirciogluhq/xl-fiber.git"
 indirect = true
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-http"
-version = "v0.4.0"
-commit = "40c2b93419a804b7c4cdf45ae249b17967c3678d"
+version = "v0.5.0"
+commit = "a574c41e6968fb01a406341af21a16da4ddaf024"
 source = "https://github.com/hasirciogluhq/xl-http.git"
 
 [[package]]
@@ -36,14 +36,14 @@ indirect = true
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-web"
-version = "v0.6.0"
-commit = "e01207fb036bda32ec5bf9269e6efa0cd0a165c2"
+version = "v0.7.0"
+commit = "ef40e1d1ad5bc365ac7605faf38c45c58037adb8"
 source = "https://github.com/hasirciogluhq/xl-web.git"
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-ws"
-version = "v0.1.0"
-commit = "4a367f4c8b0b2144c323a638cb0b6cc6e522bc6f"
+version = "v0.2.0"
+commit = "80a657fb7a8a71fd6469e756ebeddd7b288867c6"
 source = "https://github.com/hasirciogluhq/xl-ws.git"
 indirect = true
 

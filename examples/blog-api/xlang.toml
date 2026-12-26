@@ -1,4 +1,4 @@
 [dependencies]
-"github.com/hasirciogluhq/xl-web" = "v0.6.0"
-# xl-ws, which xl-web needs, still asks for xl-http v0.1.0; this is the version xl-web asks for.
-"github.com/hasirciogluhq/xl-http" = "v0.4.0"
+"github.com/hasirciogluhq/xl-web" = "v0.7.0"
+# xl-ws, which xl-web needs, asks for an older xl-http; this is the version xl-web asks for.
+"github.com/hasirciogluhq/xl-http" = "v0.5.0"
