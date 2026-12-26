@@ -1,5 +1,5 @@
 // `xl pkg tree` and `xl pkg outdated`: reports about the project's packages (xlang-docs/compiler/packages.md "Commands"). `tree`
-// reads the lock and the cache only; `outdated` asks the repositories (`git ls-remote`). Neither changes a file.
+// reads the lock and the package store only; `outdated` asks the repositories (`git ls-remote`). Neither changes a file.
 from "std" import String, Vec, Option, Result, println, format, files, semverCompare
 from "../core/problem" import Problem, Done, done, fail
 from "../core/tag" import Tag, pick
@@ -7,15 +7,15 @@ from "../core/git" import remoteTags, names, remoteBranch
 from "../core/host" import join
 from "manifest" import Manifest, Dep, load
 from "lock" import Lock, Locked
-from "resolve" import packageDir, relative
+from "resolve" import relative
+from "store" import packageDir, isStored
 
 // ---- tree ----
 
 class Tree {
-    root: String             // the project's directory
     lock: *Lock
     opened: Vec<String>      // packages whose dependencies are printed; a second place prints `(*)` instead
-    missing: usize           // packages that are not in the cache
+    missing: usize           // packages that are not in the store
 
     /// Prints the dependencies of `m`, the manifest of the project or of a package, below each other. `margin` is the text in front
     /// of their lines.
@@ -35,11 +35,11 @@ class Tree {
                     label = format("{} {} [not installed]", &d.name, &d.want())
                 } else {
                     local e = self.lock.entries.get(at as usize)
-                    dir = packageDir(&self.root, &e.name, &e.leaf())
+                    dir = packageDir(e)
                     label = format("{} {}", &e.name, &e.want())
                     // The project's own choice wins over what a package asks for.
                     if !d.latest() && !d.want().equals(&e.want()) { label.append(format(" (asks for {})", &d.want())) }
-                    if !files.isDir(&dir) {
+                    if !isStored(e) {
                         self.missing++
                         label.append(" [missing]")
                     }
@@ -63,12 +63,11 @@ class Tree {
 
 export fn tree(m: *Manifest, lock: *Lock) -> Done {
     local t = Tree()
-    t.root = m.root()
     t.lock = lock
     t.missing = 0
-    println("{}", &t.root)
+    println("{}", &m.root())
     t.dependencies(m, &String())?
-    if t.missing > 0 { return fail<bool>("E0741", format("{} packages are not in the cache", t.missing), String("run `xl pkg install`")) }
+    if t.missing > 0 { return fail<bool>("E0741", format("{} packages are not installed", t.missing), String("run `xl pkg install`")) }
     return done()
 }
 

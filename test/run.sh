@@ -260,6 +260,8 @@ if [ -f "$std/testing/inline.xl" ]; then
   expect "test reports an inline failure with its message" 1 "assertion failed"
   expect "test reports a test that killed the program" 1 "crashes"
   expect "test goes on after a crash, each test once" 1 "2 failed, 3 passed"
+  inside "$root/src" "$xl" test --no-color
+  expect "the inline tests of xl itself" 0 "aPackageIsNamedByItsNameTagAndSource"
 else
   expect "test says that the stdlib cannot run inline tests" 0 "inline tests skipped"
 fi
@@ -369,10 +371,178 @@ in_app pkg remove example.com/t/c
 expect "pkg remove" 0 ""
 in_app pkg add 'not a repo'
 expect "pkg add rejects a bad name" 1 "E07"
-in_app pkg clean
-expect "pkg clean" 0 ""
-in_app pkg list
-expect "pkg list after clean reports the missing cache" 1 ""
+
+# --- the package store ($XLANG_HOME/pkg) ------------------------------------------------------------------------------------------------
+# home <name>: gives the tests that follow an empty $XLANG_HOME of their own; $store is its package store.
+home() {
+  XLANG_HOME=$(native "$work/home-$1")
+  store="$work/home-$1/pkg"
+}
+# consumer <name> <version> <repository>: the project $work/<name>, which prints the answer of a at that version.
+consumer() {
+  mkdir -p "$work/$1"
+  printf '[dependencies]\n"example.com/t/a" = { version = "%s", source = "%s" }\n' "$2" "$(native "$3")" >"$work/$1/xlang.toml"
+  printf 'from "std" import println\nfrom "example.com/t/a" import answer\n@entry fn main() -> i32 {\n    println("answer={}", answer())\n    return 0\n}\n' >"$work/$1/main.xl"
+}
+# stored: counts the packages of the store and the directories of unfinished work in it.
+stored() {
+  local packages partials
+  packages=$(find "$store" -name .xlang-commit | wc -l | tr -d ' ')
+  partials=$(find "$store" -maxdepth 1 -name 'partial-*' | wc -l | tr -d ' ')
+  code=0 out="$packages packages, $partials partial"
+}
+
+home shared
+consumer one v1.0.0 "$repos/a"
+consumer two v1.0.0 "$repos/a"
+inside "$work/one" "$xl" pkg install
+expect "the first project downloads the package" 0 "1 packages locked"
+[ -e "$work/one/.xlang" ] && out="written" || out="not written"
+expect "nothing is stored in the project" 0 "not written"
+mv "$repos/a" "$repos/a-away"
+inside "$work/two" "$xl" pkg install
+expect "the second project needs no download" 0 "1 packages locked"
+mv "$repos/a-away" "$repos/a"
+inside "$work/two" "$xl" run
+expect "the second project uses the stored package" 0 "answer=1"
+stored
+expect "two projects share one copy" 0 "1 packages, 0 partial"
+consumer three v1.1.0 "$repos/a"
+inside "$work/three" "$xl" pkg install
+inside "$work/three" "$xl" run
+expect "a third project uses another version" 0 "answer=11"
+# A fork with the same name and tag.
+git clone -q "$repos/a" "$repos/a-fork"
+printf 'export fn answer() -> i32 { return 7 }\n' >"$repos/a-fork/index.xl"
+git -C "$repos/a-fork" commit -q -am fork
+git -C "$repos/a-fork" tag -f v1.0.0 >/dev/null
+consumer forked v1.0.0 "$repos/a-fork"
+inside "$work/forked" "$xl" pkg install
+inside "$work/forked" "$xl" run
+expect "a fork has its own package" 0 "answer=7"
+inside "$work/one" "$xl" run
+expect "the first project keeps its version" 0 "answer=1"
+stored
+expect "versions and sources stand side by side" 0 "3 packages, 0 partial"
+
+# The checks against the lock: another commit in the store, a tag that moved.
+home checked
+inside "$work/one" "$xl" pkg install
+package=$(dirname "$(find "$store" -name .xlang-commit)")
+printf '0123456789abcdef0123456789abcdef01234567\n' >"$package/.xlang-commit"
+inside "$work/one" "$xl" pkg install
+expect "a stored commit that disagrees with the lock is E0741" 1 "E0741"
+expect "E0741 names the directory to delete" 1 "fix: delete $XLANG_HOME/pkg/example.com/t/a@v1.0.0-"
+inside "$work/one" "$xl" run
+expect "a build does not use the wrong commit" 1 "E0741"
+inside "$work/one" "$xl" pkg list
+expect "pkg list reports the wrong commit" 1 "[missing]"
+rm -rf "$package"
+inside "$work/one" "$xl" pkg install
+expect "after deleting it, install downloads the locked commit" 0 "1 packages locked"
+printf 'export fn answer() -> i32 { return 8 }\n' >"$repos/a-fork/index.xl"
+git -C "$repos/a-fork" commit -q -am moved
+git -C "$repos/a-fork" tag -f v1.0.0 >/dev/null
+inside "$work/forked" "$xl" pkg install
+expect "a moved tag is E0744" 1 "E0744"
+stored
+expect "a refused download leaves nothing behind" 0 "1 packages, 0 partial"
+
+# A package without its commit mark is damaged: not used, and replaced.
+rm "$package/.xlang-commit" "$package/index.xl"
+inside "$work/one" "$xl" run
+expect "a damaged package is not used" 1 "E0741"
+inside "$work/one" "$xl" pkg install
+inside "$work/one" "$xl" run
+expect "install replaces a damaged package" 0 "answer=1"
+stored
+expect "nothing is left of the damaged package" 0 "1 packages, 0 partial"
+
+# Stand-ins for git, which decide when a download goes on. A native Windows program does not start a shell script, so there the
+# interrupted download is laid out by hand, and the two installs simply run at the same time.
+realGit=$(command -v git)
+mkdir -p "$work/killing" "$work/meeting" "$work/arrived"
+# Writes half a checkout and kills the xl that started it.
+cat >"$work/killing/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" clone "*)
+    for dir; do :; done
+    mkdir -p "\$dir"
+    echo half >"\$dir/index.xl"
+    kill -9 "\$PPID"
+    exit 1 ;;
+esac
+exec "$realGit" "\$@"
+EOF
+# Lets no clone start before two are asked for (at most 10 seconds).
+cat >"$work/meeting/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" clone "*)
+    : >"$work/arrived/\$\$"
+    n=0
+    while [ "\$(ls "$work/arrived" | wc -l)" -lt 2 ] && [ "\$n" -lt 100 ]; do sleep 0.1; n=\$((n + 1)); done ;;
+esac
+exec "$realGit" "\$@"
+EOF
+chmod +x "$work/killing/git" "$work/meeting/git"
+
+home interrupted
+if [ "$windows" = 1 ]; then
+  mkdir -p "$store/partial-0"
+  printf 'half\n' >"$store/partial-0/index.xl"
+else
+  inside "$work/one" env PATH="$work/killing:$PATH" "$xl" pkg install
+  expect "an install is killed during its download" 137 ""
+fi
+stored
+expect "the interrupted download is no package" 0 "0 packages, 1 partial"
+inside "$work/one" "$xl" run
+expect "the interrupted download is not used" 1 "E0741"
+inside "$work/one" "$xl" pkg install
+inside "$work/one" "$xl" run
+expect "the next install is not blocked" 0 "answer=1"
+
+home meeting
+(cd "$work/one" && PATH="$work/meeting:$PATH" exec "$xl" pkg install) >"$work/meeting/one.log" 2>&1 &
+first=$!
+(cd "$work/two" && PATH="$work/meeting:$PATH" exec "$xl" pkg install) >"$work/meeting/two.log" 2>&1 &
+second=$!
+code=0
+wait "$first" || code=$?
+out=$(cat "$work/meeting/one.log")
+expect "two installs at once: the first" 0 "1 packages locked"
+code=0
+wait "$second" || code=$?
+out=$(cat "$work/meeting/two.log")
+expect "two installs at once: the second" 0 "1 packages locked"
+if [ "$windows" = 0 ]; then
+  out="$(ls "$work/arrived" | wc -l | tr -d ' ') downloads"
+  expect "both downloaded the package" 0 "2 downloads"
+fi
+stored
+expect "one of the two downloads stays" 0 "1 packages, 0 partial"
+inside "$work/two" "$xl" run
+expect "the package of two installs works" 0 "answer=1"
+
+# Emptying the store needs no project, says what it does and leaves the rest of $XLANG_HOME alone.
+home interrupted
+printf 'kept\n' >"$work/home-interrupted/toolchain.toml"
+run "$xl" pkg help
+expect "pkg help names the store" 0 "once for all your projects, in $XLANG_HOME/pkg."
+inside / "$xl" pkg clean
+expect "pkg clean" 0 "deleted the packages of all projects in $XLANG_HOME/pkg"
+out="[$(ls -A "$store")] $(cat "$work/home-interrupted/toolchain.toml")"
+expect "pkg clean empties the store and nothing else" 0 "[] kept"
+inside / "$xl" pkg clean
+expect "pkg clean of an empty store" 0 "deleted"
+inside "$work/one" "$xl" pkg list
+expect "pkg list after clean reports the missing package" 1 "[missing]"
+inside "$work/one" "$xl" pkg install
+inside "$work/one" "$xl" run
+expect "pkg install after clean" 0 "answer=1"
+XLANG_HOME=$(native "$work/home")
 
 # d keeps its source under src/ (`[package] root`); it is used at a tag, a commit and a branch.
 mkdir -p "$repos/d/src"
@@ -618,7 +788,7 @@ expect "completion offers the installed programs" 0 "tool"
 if [ "$windows" = 0 ]; then
   mkdir -p "$work/nobody"
   run env HOME="$work/nobody" PATH=/usr/bin:/bin "$root/scripts/uninstall.sh" --list
-  expect "uninstall.sh lists the installed programs" 0 "bin/hello bin/tool"
+  expect "uninstall.sh lists the installed programs and the package store" 0 "bin/hello bin/tool pkg "
 fi
 run "$xl" uninstall tool example.com/t/hello
 expect "uninstall by name and by repository" 0 "removed "

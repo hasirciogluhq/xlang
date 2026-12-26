@@ -73,7 +73,8 @@ class Watch {
         // setupOf only reads the directory of the file; `test` has no single one.
         if file.length() == 0 { file = joinS(&base, &String("main.xl")) }
         switch setupOf(&file, &self.request.std) {
-            case Result.Ok(s) { for r in s.roots { if !r.dir.contains("/.xlang/cache/") { self.roots.push(files.absolute(&r.dir)) } } }
+            // A stored package never changes.
+            case Result.Ok(s) { for r in s.roots { if !r.stored { self.roots.push(files.absolute(&r.dir)) } } }
             case Result.Err(p) { }
         }
     }

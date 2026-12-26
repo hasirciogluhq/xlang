@@ -25,10 +25,11 @@ export class Locked {
         self.indirect = false
     }
 
-    /// The cache directory label: the tag for `version` and `tag`, the commit for `branch` and `rev`.
-    fn leaf(self) -> String {
-        return self.kind.equals("version") || self.kind.equals("tag") ? self.ref.clone() : self.commit.clone()
-    }
+    /// True for `version` and `tag`, which a tag of the repository names; a `branch` and a `rev` are a commit.
+    fn byTag(self) -> bool { return self.kind.equals("version") || self.kind.equals("tag") }
+
+    /// What is cloned, and names the package in the store: the tag, or the commit for `branch` and `rev`.
+    fn leaf(self) -> String { return self.byTag() ? self.ref.clone() : self.commit.clone() }
 
     /// The reference for messages: `v1.2.0`, `branch main`.
     fn want(self) -> String {

@@ -38,7 +38,7 @@ from "std" import println
 
 ## Install
 
-Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The installer puts the newest `xl` into `~/.local/bin` and verifies every archive against the release's `checksums.txt`; it installs nothing but `xl`. The compiler and the stdlib come afterwards: `xl lc install` and `xl std install` put them under `~/.xlang`.
+Releases exist for Linux and macOS (x86-64, arm64) and Windows (x86-64). The installer puts the newest `xl` into `~/.local/bin` and verifies every archive against the release's `checksums.txt`; it installs nothing but `xl`. The compiler and the stdlib come afterwards: `xl lc install` and `xl std install` put them under `~/.xlang`. The packages of `xl pkg install` go to `~/.xlang/pkg`, once for all projects.
 
 <!-- x-release-please-start-version -->
 

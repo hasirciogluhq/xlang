@@ -7,8 +7,9 @@
 //
 // A program is a repository whose xlang.toml stands at its root next to a main.xl, or whose `[package] root` holds one; it is named
 // after the last part of the repository path. It is built with -O2 by the active toolchain and with exactly the packages its own
-// xlang.lock names. The sources are cloned into $XLANG_HOME/build-<pid> and removed afterwards; the executable moves from there into
-// `bin` with one rename, so an interrupted or failed install leaves the old program in place.
+// xlang.lock names. The sources are cloned into $XLANG_HOME/build-<pid> and removed afterwards; the
+// packages it needs stay in the package store (pkg/store.xl). The executable moves into `bin` with one rename, so an interrupted or failed
+// install leaves the old program in place.
 //
 // $XLANG_HOME/programs.lock records what is installed, in the format of xlang.lock (pkg/lock.xl).
 from "std" import String, Vec, Result, println, format, split, trim, files
@@ -81,7 +82,7 @@ fn onPath(dir: *String) -> bool {
     return false
 }
 
-/// The file to build in the checkout `dir`, with the packages of the program downloaded beside it.
+/// The file to build in the checkout `dir`, with the packages of the program in the store.
 fn prepare(dir: *String, repo: *String) -> Result<String, Problem> {
     local manifest = join(dir, "xlang.toml")
     // Without its own manifest the build would take the nearest one above, which is some other project's.

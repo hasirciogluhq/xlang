@@ -1,0 +1,207 @@
+// The package store: the downloaded sources of every project of this user, each package once per version
+// (xlang-docs/compiler/packages.md "The package store"). Which version a project uses is the choice of its xlang.lock:
+//
+//     $XLANG_HOME/pkg/<name>@<tag or commit>-<source>/     one package; <source> is a short hash of the URL it was cloned from
+//         .xlang-commit                                    the commit of these sources
+//     $XLANG_HOME/pkg/partial-<random>/                    a download or a deletion that is under way, or was interrupted
+//
+// Several xl processes share the store without a lock. A package is downloaded into a directory of its own and appears under its
+// name by one rename, with its commit mark in place, so whatever stands there is complete; it is never changed afterwards. Of two
+// processes that download the same package the first rename wins, and the other one uses what it finds.
+from "std" import String, Result, format, trim, fsReadAllString, fsWrite, files, randomU64
+from "std/testing" import assert
+from "../core/problem" import Problem, Done, done, fail
+from "../core/git" import cloneTag, cloneCommit
+from "../core/host" import join, joinS, parent, xlangHome
+from "../core/release" import sha256Hex
+from "lock" import Locked
+
+define COMMIT_MARK = ".xlang-commit"
+define PARTIAL = "partial-"        // no host is called so: the first part of a package name has a dot (`checkName`)
+define SOURCE_DIGITS = 12          // hex digits of the source hash: it only tells the few sources of one name and tag apart
+
+/// `$XLANG_HOME/pkg`.
+export fn storeDir() -> String {
+    local home = xlangHome()
+    return join(&home, "pkg")
+}
+
+/// `text` as a part of a path that Linux, macOS and Windows take: every byte but ASCII letters, digits and `-._~+` as `%XX`
+/// (Windows refuses `< > : " | ? *`: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file). `/` is kept with
+/// `slashes`.
+fn escaped(text: *String, slashes: bool) -> String {
+    local out = String()
+    for c in text.asStr() {
+        local plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
+            || c == b'-' || c == b'.' || c == b'_' || c == b'~' || c == b'+' || (c == b'/' && slashes)
+        if plain { out.push(c) } else { out.append(format("%{:02X}", c as u32)) }
+    }
+    return out
+}
+
+@test fn escapedKeepsWhatEverySystemTakes() {
+    assert!(escaped(&String(), false).length() == 0)
+    assert!(escaped(&String("v1.2.0-rc.1+b_~"), false).equals("v1.2.0-rc.1+b_~"))
+    assert!(escaped(&String("git.sr.ht/~u/r"), true).equals("git.sr.ht/~u/r"))
+}
+
+@test fn escapedWritesTheRestAsHex() {
+    assert!(escaped(&String("release/1"), false).equals("release%2F1"))
+    assert!(escaped(&String("a<b>:\"|\\?*%\n"), true).equals("a%3Cb%3E%3A%22%7C%5C%3F%2A%25%0A"))
+    assert!(escaped(&String("ü"), false).equals("%C3%BC"))
+}
+
+/// The directory of the package `e` relative to the store.
+fn packagePath(e: *Locked) -> String {
+    local source = sha256Hex(&e.source).slice(0, SOURCE_DIGITS)
+    return format("{}@{}-{}", &escaped(&e.name, true), &escaped(&e.leaf(), false), &source)
+}
+
+#if test
+/// A lock entry of github.com/user/repo.
+fn locked(kind: str, ref: str, commit: str, source: str) -> Locked {
+    local e = Locked()
+    e.name = String("github.com/user/repo")
+    e.kind = String(kind)
+    e.ref = String(ref)
+    e.commit = String(commit)
+    e.source = String(source)
+    return e
+}
+define COMMIT = "0123456789abcdef0123456789abcdef01234567"
+define ORIGIN = "https://github.com/user/repo.git"
+
+@test fn aPackageIsNamedByItsNameTagAndSource() {
+    local e = locked("version", "v1.2.0", COMMIT, ORIGIN)
+    // printf %s https://github.com/user/repo.git | shasum -a 256
+    assert!(packagePath(&e).equals("github.com/user/repo@v1.2.0-cb1fdf79c83e"))
+}
+
+@test fn twoSourcesOfOneTagStandApart() {
+    local origin = packagePath(&locked("version", "v1.2.0", COMMIT, ORIGIN))
+    local fork = packagePath(&locked("version", "v1.2.0", COMMIT, "https://github.com/fork/repo.git"))
+    assert!(!origin.equals(&fork))
+    assert!(fork.startsWith("github.com/user/repo@v1.2.0-"))
+}
+
+@test fn twoVersionsStandApart() {
+    local old = packagePath(&locked("version", "v1.2.0", COMMIT, ORIGIN))
+    local next = packagePath(&locked("version", "v1.3.0", COMMIT, ORIGIN))
+    assert!(!old.equals(&next))
+}
+
+@test fn aBranchAndARevAreNamedByTheirCommit() {
+    local branch = packagePath(&locked("branch", "main", COMMIT, ORIGIN))
+    assert!(branch.startsWith(format("github.com/user/repo@{}-", COMMIT).asStr()))
+    assert!(branch.equals(&packagePath(&locked("rev", COMMIT, COMMIT, ORIGIN))))
+}
+
+@test fn aTagWithASlashStaysOneDirectory() {
+    local e = locked("tag", "release/1.0", COMMIT, ORIGIN)
+    assert!(packagePath(&e).startsWith("github.com/user/repo@release%2F1.0-"))
+}
+#endif
+
+/// The directory of the package `e` names.
+export fn packageDir(e: *Locked) -> String {
+    local store = storeDir()
+    return joinS(&store, &packagePath(e))
+}
+
+/// The commit of the package in `dir`; empty when there is none, or only a damaged one.
+fn storedCommit(dir: *String) -> String {
+    local mark = join(dir, COMMIT_MARK)
+    return trim(fsReadAllString(mark.cstr()).asStr())
+}
+
+/// True when the store holds the package `e` at its locked commit.
+export fn isStored(e: *Locked) -> bool {
+    local dir = packageDir(e)
+    return e.commit.length() > 0 && storedCommit(&dir).equals(&e.commit)
+}
+
+/// A new directory name in the store that no other process uses.
+fn partialDir() -> String {
+    local store = storeDir()
+    return joinS(&store, &format("{}{:016x}", PARTIAL, randomU64()))
+}
+
+/// `have`, the commit found in `dir`, when `e` names the same one or none; E0741 otherwise.
+fn agreed(e: *Locked, dir: *String, have: String) -> Result<String, Problem> {
+    if e.commit.length() > 0 && !have.equals(&e.commit) {
+        return fail<String>("E0741", format("{} holds commit {}, but xlang.lock says {}", dir, &have, &e.commit), format("delete {} and run `xl pkg install`", dir))
+    }
+    return Result.Ok(have)
+}
+
+#if test
+@test fn agreedTakesTheLockedCommitOnly() {
+    local dir = String("d")
+    assert!(agreed(&locked("version", "v1.0.0", COMMIT, ORIGIN), &dir, String(COMMIT)).isOk())
+    assert!(agreed(&locked("version", "v1.0.0", "", ORIGIN), &dir, String(COMMIT)).isOk())
+    switch agreed(&locked("version", "v1.0.0", COMMIT, ORIGIN), &dir, String("beef")) {
+        case Result.Ok(_) { assert!(false) }
+        case Result.Err(p) { assert!(p.code.equals("E0741")) }
+    }
+}
+#endif
+
+/// Moves the finished download `partial` to `dir`; false when a package stands there already, or the store cannot be written.
+fn place(partial: *String, dir: *String) -> bool {
+    local up = parent(dir)
+    if !files.makeDirAll(&up) { return false }
+    // Neither rename(2) nor MoveFileExW replaces a directory that holds files.
+    if files.rename(partial, dir) { return true }
+    if !files.isDir(dir) || storedCommit(dir).length() > 0 { return false }
+    // Without its commit mark it is damaged. It is moved away whole, so that no other process sees it half deleted.
+    local aside = partialDir()
+    files.rename(dir, &aside)
+    files.removeAll(&aside)
+    return files.rename(partial, dir)
+}
+
+/// Makes sure the store holds the package `e` and returns its commit. `e.commit` is the locked commit, or empty when the lock has
+/// none: a stored package that disagrees is E0741, a tag that now names another commit E0744.
+export fn fetch(e: *Locked) -> Result<String, Problem> {
+    local dir = packageDir(e)
+    local have = storedCommit(&dir)
+    if have.length() > 0 { return agreed(e, &dir, have) }
+
+    local store = storeDir()
+    if !files.makeDirAll(&store) { return notWritten(&store) }
+    local partial = partialDir()
+    defer files.removeAll(&partial)          // nothing is left there once the download is in place
+    local ref = e.leaf()
+    local commit = e.byTag() ? cloneTag(&e.source, &ref, &partial)? : cloneCommit(&e.source, &ref, &partial)?
+    if e.commit.length() > 0 && !commit.equals(&e.commit) {
+        return fail<String>("E0744", format("tag {} of {} moved: it is commit {} now, xlang.lock says {}", &ref, &e.source, &commit, &e.commit), String("release tags must never move; ask the author, or update to another tag"))
+    }
+    // The store keeps a plain source tree: no `.git`, plus the commit mark.
+    local git = join(&partial, ".git")
+    local mark = join(&partial, COMMIT_MARK)
+    local line = format("{}\n", &commit)
+    if !files.removeAll(&git) || !fsWrite(mark.cstr(), line.asStr()) { return notWritten(&partial) }
+    if place(&partial, &dir) { return Result.Ok(commit) }
+    // Another process was faster: its package counts, after the same check.
+    local other = storedCommit(&dir)
+    return other.length() > 0 ? agreed(e, &dir, other) : notWritten(&dir)
+}
+
+fn notWritten(path: *String) -> Result<String, Problem> {
+    return fail<String>("E0744", format("could not write the package into {}", path), String("check that XLANG_HOME is writable"))
+}
+
+/// Deletes every package of the store and what interrupted runs left. The packages of a host (`github.com`) are moved away before
+/// they are deleted: an interrupted run leaves no package that has its commit mark and lacks some of its files.
+export fn emptyStore() -> Done {
+    local store = storeDir()
+    for name in files.listDir(&store) {
+        local entry = joinS(&store, name)
+        // The name keeps its end: Wine takes `.com` for a program, and a directory that loses it can no longer be entered.
+        local aside = name.startsWith(PARTIAL) ? entry.clone() : format("{}-{}", &partialDir(), name)
+        if (!aside.equals(&entry) && !files.rename(&entry, &aside)) || !files.removeAll(&aside) {
+            return fail<bool>("E0740", format("could not delete {}", &entry), String("check the permissions, and that no program uses the packages"))
+        }
+    }
+    return done()
+}

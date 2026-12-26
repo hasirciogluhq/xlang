@@ -29,7 +29,7 @@ export fn fmtUsage() {
     println("  --stdin        format standard input to standard output")
     println("  --indent <n>   the indent width, 1..16 (default: [fmt] indent of xlang.toml, else 4)")
     println("")
-    println("Without paths, the .xl files under the current directory are formatted (skipping .xlang,")
+    println("Without paths, the .xl files under the current directory are formatted (skipping hidden directories,")
     println("build and node_modules). Settings: the [fmt] table of xlang.toml; unknown keys are ignored.")
 }
 
@@ -75,7 +75,7 @@ fn configIndent() -> i32 {
 }
 
 /// The .xl files under `path`: a file named `*.xl`, or every one under a directory. Directories
-/// named `build` or `node_modules` and hidden ones (`.git`, `.xlang`) are not entered.
+/// named `build` or `node_modules` and hidden ones (`.git`) are not entered.
 fn collect(path: *String, out: *Vec<String>) {
     if files.isDir(path) {
         for name in files.listDir(path) {

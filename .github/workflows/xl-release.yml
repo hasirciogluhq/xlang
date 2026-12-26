@@ -176,7 +176,7 @@ jobs:
         if: hashFiles(format('{0}/xlang.lock', inputs.working-directory)) != ''
         uses: actions/cache@v6
         with:
-          path: ${{ inputs.working-directory }}/.xlang/cache
+          path: ~/.xlang/pkg
           key: xl-packages-${{ runner.os }}-${{ hashFiles(format('{0}/xlang.lock', inputs.working-directory)) }}
       - name: Packages
         run: if [ -f xlang.toml ]; then xl pkg install; fi

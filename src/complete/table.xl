@@ -63,7 +63,7 @@ const COMMANDS: [Command; 47] = [
     Command { path: "pkg list", help: "show the locked packages", kind: Kind.Nothing },
     Command { path: "pkg tree", help: "show which package needs which", kind: Kind.Nothing },
     Command { path: "pkg outdated", help: "show the dependencies with a newer release", kind: Kind.Nothing },
-    Command { path: "pkg clean", help: "delete the download cache", kind: Kind.Nothing },
+    Command { path: "pkg clean", help: "delete the downloaded packages of all projects", kind: Kind.Nothing },
     Command { path: "install", help: "build and install a program from git", kind: Kind.Nothing },
     Command { path: "uninstall", help: "remove installed programs", kind: Kind.Installed },
     Command { path: "lc", help: "the installed compilers", kind: Kind.Group },

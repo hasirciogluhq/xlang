@@ -152,7 +152,7 @@ fn scaffold(cmd: *String, given: *Vec<String>) -> Done {
     }
     local toml = format("# The manifest of {} (https://hasirciogluhq.github.io/xlang-docs/compiler/packages/).\n[package]\nname = \"{}\"\nroot = \"src\"\nedition = \"{}\"\n\n[dependencies]\n", &name, &name, EDITION)
     writeAtomic(&manifest, &toml)?
-    local ignore = String("# the package cache of xl\n.xlang/\n")
+    local ignore = String("# what xl and xlc write into the project\n.xlang/\n# one developer's overrides\nxlang.local.toml\n")
     local ignorePath = join(&dir, ".gitignore")
     writeAtomic(&ignorePath, &ignore)?
     // The generated files are built by appends where they hold a `{}` of their own: a generated `format("hello {}", name)`

@@ -4,9 +4,9 @@
 //
 // Each layer replaces what it names, lowest first:
 //   1. the active toolchain (`xl lc` and `xl std`, $XLANG_HOME/toolchain.toml);
-//   2. `xlang.toml`: one `-M <repository>=<dir>` per package: each `xlang.lock` entry maps to its cache directory, each `path`
-//      dependency to its directory (joined with the package's own `[package] root` when its xlang.toml sets one), and the project
-//      itself when its `[package] name` is a repository path, so its tests and examples import it as its users do; plus the
+//   2. `xlang.toml`: one `-M <repository>=<dir>` per package: each `xlang.lock` entry maps to its directory in the package
+//      store (pkg/store.xl), each `path` dependency to its directory (joined with the package's own `[package] root` when its
+//      xlang.toml sets one), and the project itself when its `[package] name` is a repository path, so its tests and examples import it as its users do; plus the
 //      language editions: `--edition <edition>` for the project's `[package] edition` and `--edition <repository>=<edition>` for a
 //      package that names its own;
 //   3. `xlang.local.toml` next to it: one developer's overrides, never committed (xlang-docs/compiler/packages.md
@@ -28,7 +28,8 @@ from "../core/scan" import Scan
 from "../lc/toolchain" import Toolchain, active, applyEnvironment, usable
 from "../pkg/manifest" import findManifest, load
 from "../pkg/lock" import loadLock
-from "../pkg/resolve" import packageDir, relative
+from "../pkg/resolve" import relative
+from "../pkg/store" import packageDir, isStored
 
 export define LOCAL_FILE = "xlang.local.toml"
 
@@ -38,11 +39,13 @@ export class Root {
     name: String
     dir: String
     edition: String
+    stored: bool            // a package of the store (pkg/store.xl), whose files never change
 
-    fn init(self, name: *String, dir: *String, edition: *String) {
+    fn init(self, name: *String, dir: *String, edition: *String, stored: bool) {
         self.name = name.clone()
         self.dir = dir.clone()
         self.edition = edition.clone()
+        self.stored = stored
     }
 }
 
@@ -52,11 +55,11 @@ export class Setup {
     tools: Toolchain
     roots: Vec<Root>        // the packages and the project itself, `std` not included
     flags: Vec<String>      // `[build] flags` of xlang.local.toml
-    missing: Vec<String>    // dependencies the cache lacks
+    missing: Vec<String>    // dependencies the package store lacks at their locked commit
 
     /// Adds the package `name` whose source tree is `dir`, or points an existing `name` at it: imports resolve under its
-    /// `[package] root`, in its `[package] edition`.
-    fn map(self, name: *String, dir: *String) -> Done {
+    /// `[package] root`, in its `[package] edition`. `stored` says that `dir` belongs to the package store.
+    fn map(self, name: *String, dir: *String, stored: bool) -> Done {
         local file = join(dir, "xlang.toml")
         local m = load(&file, false)?
         local importRoot = m.importRoot()
@@ -64,10 +67,11 @@ export class Setup {
             if r.name.equals(name) {
                 r.dir = importRoot
                 r.edition = m.edition.clone()
+                r.stored = stored
                 return done()
             }
         }
-        self.roots.push(Root(name, &importRoot, &m.edition))
+        self.roots.push(Root(name, &importRoot, &m.edition, stored))
         return done()
     }
 
@@ -109,7 +113,7 @@ export class Setup {
     }
 }
 
-/// The environment of `file`; `std` (from `--std=<dir>`) replaces the stdlib when it is not empty. Packages the cache lacks are
+/// The environment of `file`; `std` (from `--std=<dir>`) replaces the stdlib when it is not empty. Packages the store lacks are
 /// listed in `missing` rather than failing, so `xl env` can report a project that is not installed yet.
 export fn setupOf(file: *String, std: *String) -> Result<Setup, Problem> {
     local s = Setup()
@@ -139,21 +143,20 @@ fn mapPackages(s: *Setup, path: *String) -> Done {
     for d in m.deps {
         if d.onDisk() {
             local at = relative(&s.project, &d.path)
-            s.map(&d.name, &at)?
+            s.map(&d.name, &at, false)?
         } else if lock.find(&d.name) < 0 {
             s.missing.push(d.name.clone())
         }
     }
     for e in lock.entries {
-        local leaf = e.leaf()
-        local at = packageDir(&s.project, &e.name, &leaf)
-        if !files.isDir(&at) {
+        if !isStored(e) {
             s.missing.push(e.name.clone())
             continue
         }
-        s.map(&e.name, &at)?
+        local at = packageDir(e)
+        s.map(&e.name, &at, true)?
     }
-    if m.name.length() > 0 { s.map(&m.name, &s.project)? }
+    if m.name.length() > 0 { s.map(&m.name, &s.project, false)? }
     return done()
 }
 
@@ -193,7 +196,7 @@ fn applyLocal(s: *Setup) -> Done {
             }
             local none = String()
             if table.equals("modules") {
-                s.map(&key, &value)?
+                s.map(&key, &value, false)?
                 s.missing.retain(|name: *String| !name.equals(&key))
             } else if table.equals("toolchain") && key.equals("xlc") {
                 s.tools.replace(&value, &none)

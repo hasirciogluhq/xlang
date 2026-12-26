@@ -14,7 +14,7 @@
 //
 // Every build gets the environment of build/setup.xl: `-M std=<stdlib> --import std -DfeatureDefaultAllocator=true`, one
 // `-M <repository>=<dir>` per package, the `--edition` of the project and of each package that names one, and the flags of
-// `xlang.local.toml`. Builds never use the network; a package missing from the cache is E0741.
+// `xlang.local.toml`. Builds never use the network; a package missing from the package store is E0741.
 //
 //   xl env [--json] [--std=<dir>] [file.xl]
 //

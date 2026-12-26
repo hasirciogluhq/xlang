@@ -7,19 +7,20 @@
 //                             and install
 // `ref` is a release tag, `latest` or a full commit hash.
 //   remove <repo>...          delete the entries and refresh the lock
-//   list                      the locked packages; exit status 1 when one is missing from the cache
+//   list                      the locked packages; exit status 1 when one is missing from the package store
 //   tree                      who needs which package; exit status 1 as for `list`
 //   outdated                  the dependencies with a newer stable release or branch head
-//   clean                     delete .xlang/cache
+//   clean                     empty the package store ($XLANG_HOME/pkg), which every project of the user shares
 //
 // `install`, `update` and `remove` write xlang.toml and xlang.lock only after everything resolved.
 from "std" import String, Vec, Option, Result, println, format, files
 from "../core/problem" import Problem, Done, done, fail, finish
 from "../core/tag" import valid as validTag
-from "../core/host" import join, parent
+from "../core/host" import join
 from "manifest" import Manifest, Dep, load, findManifest, checkName, checkVersion, isCommit
 from "lock" import Lock, loadLock
-from "resolve" import resolve, newestTag, packageDir, cacheDir
+from "resolve" import resolve, newestTag
+from "store" import storeDir, isStored, emptyStore
 from "report" import tree, outdated
 
 export fn pkgUsage() {
@@ -33,7 +34,9 @@ export fn pkgUsage() {
     println("  list                      show the locked packages")
     println("  tree                      show which package needs which")
     println("  outdated                  show the dependencies that have a newer stable tag or branch head")
-    println("  clean                     delete the download cache (.xlang/cache)")
+    println("  clean                     delete the downloaded packages of all your projects")
+    println("")
+    println("Packages are stored once for all your projects, in {}.", &storeDir())
 }
 
 /// The project's xlang.toml: the nearest one upward from the current directory. With `create`, a new one in the current
@@ -176,19 +179,17 @@ fn list() -> Done {
     local m = load(&path, true)?
     local file = lockPath(&m)
     local lock = loadLock(&file)?
-    local root = m.root()
     local missing: usize = 0
     for e in lock.entries {
-        local leaf = e.leaf()
-        local dir = packageDir(&root, &e.name, &leaf)
-        local state = String(files.isDir(&dir) ? "" : " [missing]")
-        if !files.isDir(&dir) { missing++ }
+        local stored = isStored(e)
+        local state = String(stored ? "" : " [missing]")
+        if !stored { missing++ }
         local how = String(e.indirect ? " [indirect]" : "")
         local want = e.want()
         println("{} {} {}{}{}", &e.name, &want, &e.commit, &how, &state)
     }
     for d in m.deps { if d.onDisk() { println("{} path {}", &d.name, &d.path) } }
-    if missing > 0 { return fail<bool>("E0741", format("{} packages are not in the cache", missing), String("run `xl pkg install`")) }
+    if missing > 0 { return fail<bool>("E0741", format("{} packages are not installed", missing), String("run `xl pkg install`")) }
     return done()
 }
 
@@ -201,11 +202,9 @@ fn about(newer: bool) -> Done {
 }
 
 fn clean() -> Done {
-    local path = manifestPath(false)?
-    local root = parent(&path)
-    local cache = cacheDir(&root)
-    if !files.removeAll(&cache) { return fail<bool>("E0740", format("could not delete {}", &cache), String("check the permissions")) }
-    println("deleted {}", &cache)
+    emptyStore()?
+    println("deleted the packages of all projects in {}", &storeDir())
+    println("  `xl pkg install` in a project downloads its packages again")
     return done()
 }
 

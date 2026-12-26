@@ -25,6 +25,8 @@
 *.swp
 *~
 
-# Package cache (xlang.toml / xlang.lock are committed, the downloaded sources are not); xlang.local.toml is one developer's
+# What xl and xlc write into the project
 .xlang/
+
+# One developer's overrides (xlang.toml and xlang.lock are committed)
 xlang.local.toml

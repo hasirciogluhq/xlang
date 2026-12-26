@@ -1,36 +1,25 @@
-// Resolution: from the project's `[dependencies]` to a new lock, downloading what the cache lacks
+// Resolution: from the project's `[dependencies]` to a new lock, downloading what the package store lacks
 // (xlang-docs/compiler/packages.md "Commands" and "Using a package").
 //
 // The project's entries are resolved first, then the dependencies of each package, breadth first. One copy of each repository is
 // used: when a package needs another version of a repository the project lists, the project's version wins; when the project does
 // not list it and two packages disagree, resolution stops with E0743. `latest` takes the locked tag, or the newest stable tag when
-// the lock has none or `fresh` is set; a `branch` takes the locked commit, or the branch head likewise; a `rev` is its commit. Nothing here writes the manifest or the lock; the caller saves both once everything resolved.
-from "std" import String, Vec, Result, format, trim, fsReadAllString, fsWrite, files
+// the lock has none or `fresh` is set; a `branch` takes the locked commit, or the branch head likewise; a `rev` is its commit.
+// Nothing here writes the manifest or the lock; the caller saves both once everything resolved.
+from "std" import String, Vec, Result, format, files
 from "../core/problem" import Problem, Done, done, fail
 from "../core/tag" import pick
-from "../core/git" import remoteTags, names, cloneTag, cloneCommit, remoteBranch
-from "../core/host" import join, joinS, parent
+from "../core/git" import remoteTags, names, remoteBranch
+from "../core/host" import join, joinS
 from "manifest" import Manifest, Dep, load
 from "lock" import Lock, Locked
+from "store" import fetch, packageDir
 
 /// A dependency waiting to be resolved: the entry, who needs it (empty for the project) and the directory its relative paths start at.
 class Want {
     dep: Dep
     by: String
     base: String
-}
-
-/// `<root>/.xlang/cache`.
-export fn cacheDir(root: *String) -> String {
-    local x = join(root, ".xlang")
-    return join(&x, "cache")
-}
-
-/// The cache directory of `name` at `at` (a tag, or a commit for `branch` and `rev`): `<root>/.xlang/cache/<name>@<at>`.
-export fn packageDir(root: *String, name: *String, at: *String) -> String {
-    local cache = cacheDir(root)
-    local leaf = format("{}@{}", name, at)
-    return joinS(&cache, &leaf)
 }
 
 /// A `source` or `path` relative to `base` when it starts with `./` or `../`; anything else (a URL, an absolute path) as written.
@@ -48,40 +37,6 @@ export fn newestTag(url: *String) -> Result<String, Problem> {
     local all = names(&remote)
     local any = String()
     return pick(&all, &any, false)
-}
-
-/// Makes sure `dir` holds `url` at `ref` (a tag, or a commit when `isCommit`) and returns its commit. `expected` is the locked commit
-/// (empty when not locked): a cache that disagrees is E0741, a tag that now names another commit is E0744.
-fn fetch(url: *String, ref: *String, isCommit: bool, dir: *String, expected: *String) -> Result<String, Problem> {
-    local mark = join(dir, ".xlang-commit")
-    if files.isDir(dir) {
-        local have = trim(fsReadAllString(mark.cstr()).asStr())
-        if have.length() > 0 {
-            if expected.length() > 0 && !have.equals(expected) {
-                return fail<String>("E0741", format("{} holds commit {}, but xlang.lock says {}", dir, &have, expected), format("delete {} and run `xl pkg install`", dir))
-            }
-            return Result.Ok(have)
-        }
-        files.removeAll(dir)        // an interrupted download: no commit mark
-    }
-    local partial = format("{}.partial", dir)
-    files.removeAll(&partial)
-    local up = parent(dir)
-    files.makeDirAll(&up)
-    local commit = isCommit ? cloneCommit(url, ref, &partial)? : cloneTag(url, ref, &partial)?
-    if expected.length() > 0 && !commit.equals(expected) {
-        files.removeAll(&partial)
-        return fail<String>("E0744", format("tag {} of {} moved: it is commit {} now, xlang.lock says {}", ref, url, &commit, expected), String("release tags must never move; ask the author, or update to another tag"))
-    }
-    // The cache is a plain source tree: no `.git`, plus the commit mark.
-    local git = join(&partial, ".git")
-    local line = format("{}\n", &commit)
-    local partialMark = join(&partial, ".xlang-commit")
-    if !files.removeAll(&git) || !fsWrite(partialMark.cstr(), line.asStr()) || !files.rename(&partial, dir) {
-        files.removeAll(&partial)
-        return fail<String>("E0744", format("could not move the download into {}", dir), String("check that the project directory is writable"))
-    }
-    return Result.Ok(commit)
 }
 
 /// Resolves every dependency of `m` against `old` and returns the new lock. `fresh` lists the names whose `latest` ignores the lock;
@@ -142,8 +97,7 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, all: bool) -> R
         e.ref = d.ref.clone()
         e.source = url.clone()
         e.indirect = !direct
-        local expected = String()
-        local byCommit = d.kind.equals("branch") || d.kind.equals("rev")
+        // `e.commit` is what `fetch` has to find; it stays empty for a tag the lock does not know.
         if d.latest() { e.ref = usable && !refresh ? locked.ref.clone() : newestTag(&url)? }
         if d.kind.equals("branch") {
             // A branch moves: the lock pins its commit until `xl pkg update` asks for the head again.
@@ -151,13 +105,10 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, all: bool) -> R
         } else if d.kind.equals("rev") {
             e.commit = d.ref.clone()
         } else if usable && locked.ref.equals(&e.ref) {
-            expected = locked.commit.clone()
+            e.commit = locked.commit.clone()
         }
-        local leaf = e.leaf()
-        local dir = packageDir(&root, &d.name, &leaf)
-        local target = byCommit ? e.commit.clone() : e.ref.clone()
-        if byCommit { expected = e.commit.clone() }
-        e.commit = fetch(&url, &target, byCommit, &dir, &expected)?
+        local dir = packageDir(&e)
+        e.commit = fetch(&e)?
         out.add(e)
         enqueue(&queue, &dir, &d.name)?
     }
