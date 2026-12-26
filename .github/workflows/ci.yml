@@ -25,6 +25,9 @@ on:
       std_version:
         type: string
         default: ""
+      skip_macos_arm64:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       xl_version:
@@ -96,7 +99,8 @@ jobs:
       fail-fast: false
       matrix:
         # Windows arm64 has no compiler release yet (xlang-docs known-limitations).
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+        # The release skips macos-15 (arm64): GitHub often has no such runner for a long time. Every push to main runs it.
+        os: ${{ fromJSON(inputs.skip_macos_arm64 && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","windows-2025"]' || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2025"]') }}
     defaults:
       run:
         shell: bash

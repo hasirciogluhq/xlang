@@ -1,14 +1,13 @@
 name: release
 
 # Publishes a release of `xl`. release-please.yml dispatches it on the tag it made, whose GitHub release is a draft until this
-# workflow has uploaded every asset; a version tag pushed by hand starts it too. The tagged commit must have passed the ci workflow:
-# the run of its push to main counts (waited for when it is still going), otherwise ci runs here first. Then xl is built with the
-# tag's version and attached to a GitHub release as `xl_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows, the binary at the archive
-# root) with the install scripts (`install.sh`, `install.ps1`, taken from the tag) and `checksums.txt` (sha256sum format, every
-# asset). `xl self-update` and the install scripts read exactly these names (xlang-docs/compiler/install.md).
+# workflow has uploaded every asset; a version tag pushed by hand starts it too. The ci workflow runs first, then xl is built with
+# the tag's version and attached to a GitHub release as `xl_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows, the binary at the
+# archive root) with the install scripts (`install.sh`, `install.ps1`, taken from the tag) and `checksums.txt` (sha256sum format,
+# every asset). `xl self-update` and the install scripts read exactly these names (xlang-docs/compiler/install.md).
 #
 # No release job needs a macOS arm64 runner, which GitHub often cannot provide for a long time: xlc writes and ad-hoc signs Mach-O
-# itself, so darwin-arm64 is cross-built on an Intel Mac, where `codesign` checks the signature. ci runs the suite on arm64.
+# itself, so darwin-arm64 is cross-built on an Intel Mac, where `codesign` checks the signature. ci on main runs the suite on arm64.
 #
 # Tags: vMAJOR.MINOR.PATCH is a stable release; a tag with a `-suffix` (v1.0.0-rc.1) is marked a pre-release.
 # Can also be re-run for an existing tag from the Actions tab.
@@ -35,14 +34,10 @@ jobs:
   meta:
     name: Resolve tag
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
-      tested: ${{ steps.ci.outputs.tested }}
     steps:
       - id: meta
         shell: bash
@@ -59,40 +54,17 @@ jobs:
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
-      - id: ci
-        name: Has ci passed for this commit on main?
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$sha" --limit 1 \
-            --json databaseId --jq '.[0].databaseId // empty')
-          tested=false
-          while [ -n "$run" ]; do
-            state=$(gh run view "$run" -R "$GITHUB_REPOSITORY" --json status,conclusion --jq '.status + " " + .conclusion')
-            case "$state" in
-              "completed success") tested=true; break ;;
-              completed*) break ;;
-            esac
-            sleep 30
-          done
-          echo "commit $sha: ci run '$run', tested=$tested"
-          echo "tested=$tested" >>"$GITHUB_OUTPUT"
 
   test:
     name: Test
     needs: meta
-    if: needs.meta.outputs.tested != 'true'
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_macos_arm64: true
 
   build:
     name: build (${{ matrix.os }}-${{ matrix.arch }})
     needs: [meta, test]
-    # A skipped `test` would skip this job too without a condition of its own.
-    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
@@ -159,7 +131,6 @@ jobs:
   publish:
     name: Publish ${{ needs.meta.outputs.tag }}
     needs: [meta, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
