@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.0-rc.17](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.16...v1.0.0-rc.17) (2026-12-26)
+
+
+### Bug Fixes
+
+* **examples:** use xl-web v0.7.0, which builds without std/compress ([5e93fae](https://github.com/hasirciogluhq/xlang/commit/5e93fae2d238076678971cb9e311a511a5e88b46))
+* **release:** pass over a newest tag whose release has no files yet ([103c692](https://github.com/hasirciogluhq/xlang/commit/103c69246bef67ccfc4da8a6d5048442fbd49794))
+
 ## [1.0.0-rc.16](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.15...v1.0.0-rc.16) (2026-12-26)
 
 
