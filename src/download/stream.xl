@@ -5,6 +5,7 @@ from "github.com/hasirciogluhq/xl-fiber/runtime" import FiberContext
 from "github.com/hasirciogluhq/xl-fiber/fiber" import ERR_TIMED_OUT
 from "github.com/hasirciogluhq/xl-fiber/net" import TcpStream, TlsStream, connectTcp, connectTls, ERR_NOT_FOUND, ERR_ADDRESS, ERR_TLS, ERR_CERT
 from "github.com/hasirciogluhq/xl-http" import ByteStream, Url
+from "github.com/hasirciogluhq/xl-xls" import trustCount
 from "rules" import DownloadError
 
 export class NetStream {
@@ -68,8 +69,11 @@ export fn openStream(ctx: *FiberContext, url: *Url, connectMs: i64, idleMs: i64)
     if plain == nil && secure == nil {
         switch code {
             case ERR_NOT_FOUND, ERR_ADDRESS { return Result.Err(DownloadError.Dns) }
-            case ERR_TLS, ERR_CERT { return Result.Err(DownloadError.Tls) }
-            default { return Result.Err(DownloadError.Connect) }
+            // xl-fiber does not say why the check failed; a system without roots is the one cause that can be told apart.
+            case ERR_CERT { return Result.Err(trustCount() == 0 ? DownloadError.NoRoots : DownloadError.Certificate) }
+            case ERR_TLS { return Result.Err(trustCount() == 0 ? DownloadError.NoRoots : DownloadError.Tls) }
+            case ERR_TIMED_OUT { return Result.Err(DownloadError.ConnectTimeout) }
+            default { return Result.Err(DownloadError.Connect(code)) }
         }
     }
     return Result.Ok(new NetStream(ctx, plain, secure, idleMs))

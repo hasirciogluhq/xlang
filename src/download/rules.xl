@@ -8,9 +8,12 @@ from "github.com/hasirciogluhq/xl-http" import Url
 export enum DownloadError {
     Url                     // not an http:// or https:// URL
     Dns
-    Connect
-    Tls                     // the handshake, or a certificate that is not trusted for the host
-    Io                      // the connection failed, ended early or stalled
+    Connect(i32)            // the code of xl-fiber: a negated errno, or one of its ERR_*
+    ConnectTimeout
+    Certificate             // not trusted, expired, or not for this host
+    NoRoots                 // the system has no trusted root certificate to check any server with
+    Tls                     // the handshake failed otherwise
+    Io                     // the connection failed, ended early or stalled
     Protocol                // no valid HTTP/1.1
     HeadTooLarge
     Redirect                // too many of them, or a Location that leads nowhere
@@ -25,9 +28,14 @@ export enum DownloadError {
 export fn errorText(e: *DownloadError) -> String {
     switch *e {
         case DownloadError.Url { return String("invalid URL (only http:// and https:// are supported)") }
-        case DownloadError.Dns { return String("host name could not be resolved") }
-        case DownloadError.Connect { return String("could not connect") }
-        case DownloadError.Tls { return String("TLS handshake or certificate check failed") }
+        case DownloadError.Dns { return String("host name could not be resolved (no such name, or no DNS server answers)") }
+        case DownloadError.Connect(code) { return format("could not connect (error {})", code) }
+        case DownloadError.ConnectTimeout { return String("could not connect: timed out") }
+        case DownloadError.Certificate {
+            return String("the server's certificate is not trusted: unknown issuer, expired or for another host name (check the clock and the proxy)")
+        }
+        case DownloadError.NoRoots { return noRoots() }
+        case DownloadError.Tls { return String("TLS handshake failed") }
         case DownloadError.Io { return String("connection failed, closed or timed out") }
         case DownloadError.Protocol { return String("malformed response") }
         case DownloadError.HeadTooLarge { return String("response header too large") }
@@ -40,12 +48,25 @@ export fn errorText(e: *DownloadError) -> String {
     }
 }
 
+/// Where the trusted roots come from on this system (xl-xls, src/truststore.xl), for who has none.
+fn noRoots() -> String {
+#if os == "linux"
+    return String("no root certificates on this system: install the ca-certificates package (/etc/ssl/certs/ca-certificates.crt)")
+#elif os == "macos"
+    return String("no root certificates on this system: /etc/ssl/cert.pem is missing or empty")
+#elif os == "windows"
+    return String("no root certificates on this system: the ROOT certificate store of Windows gave none")
+#else
+    return String("no root certificates on this system")
+#endif
+}
+
 /// Whether another attempt can end otherwise. A download only reads (GET), so asking again changes nothing on the server. A host
 /// that is unknown, a certificate that is refused and an answer of the server stay what they are.
 export fn isTransient(e: *DownloadError) -> bool {
     switch *e {
-        case DownloadError.Connect, DownloadError.Io { return true }
-        case DownloadError.Url, DownloadError.Dns, DownloadError.Tls, DownloadError.Protocol, DownloadError.HeadTooLarge,
+        case DownloadError.Connect, DownloadError.ConnectTimeout, DownloadError.Io { return true }
+        case DownloadError.Url, DownloadError.Dns, DownloadError.Certificate, DownloadError.NoRoots, DownloadError.Tls,DownloadError.Protocol, DownloadError.HeadTooLarge,
             DownloadError.Redirect, DownloadError.Downgrade, DownloadError.Status, DownloadError.TooLarge, DownloadError.Checksum,
             DownloadError.Write {
             return false
@@ -56,11 +77,12 @@ export fn isTransient(e: *DownloadError) -> bool {
 #if test
 @test fn onlyABrokenConnectionIsTriedAgain() {
     local io = DownloadError.Io
-    local connect = DownloadError.Connect
-    local tls = DownloadError.Tls
+    local connect = DownloadError.Connect(-111)
+    local certificate = DownloadError.Certificate
     local status = DownloadError.Status(503)
     assert!(isTransient(&io) && isTransient(&connect))
-    assert!(!isTransient(&tls) && !isTransient(&status))
+    assert!(!isTransient(&certificate) && !isTransient(&status))
+    assert!(errorText(&connect).equals("could not connect (error -111)"))
     assert!(errorText(&status).equals("HTTP 503"))
 }
 #endif

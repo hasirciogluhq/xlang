@@ -3,3 +3,4 @@
 "github.com/hasirciogluhq/xl-compress" = "v0.1.0"
 "github.com/hasirciogluhq/xl-fiber" = "v0.5.0"
 "github.com/hasirciogluhq/xl-http" = "v0.4.0"
+"github.com/hasirciogluhq/xl-xls" = "v0.4.0"

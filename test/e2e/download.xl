@@ -5,7 +5,7 @@
 //                        roots.pem (trusted.pem and other.pem); files are written there too
 //
 // It exits with 0 when every check held; each one that did not is printed.
-from "std" import String, Vec, Result, println, format, fsReadAllString, files
+from "std" import String, Vec, Result, println, format, fsReadAllString, fsWrite, files
 from "std/os/args" import fromArgv
 from "std" import sha256, hexEncode, crc32, tar
 from "github.com/hasirciogluhq/xl-compress" import gzip
@@ -234,7 +234,7 @@ fn plainCases(ctx: *FiberContext, dir: *String, port: u16, heard: *Heard) {
 fn tlsCases(ctx: *FiberContext, trusted: u16, other: u16, unknown: u16, heard: *Heard) {
     local within = limits()
     local at = |port: u16, path: str| format("https://localhost:{}{}", port as u32, path)
-    local refused = "TLS handshake or certificate check failed"
+    local refused = "the server's certificate is not trusted: unknown issuer, expired or for another host name (check the clock and the proxy)"
 
     expect(get(ctx, &at(trusted, "/ok"), &within), "hello", "https with a trusted certificate")
     expect(get(ctx, &at(trusted, "/big"), &within), big().asStr(), "a large body over https")
@@ -244,6 +244,15 @@ fn tlsCases(ctx: *FiberContext, trusted: u16, other: u16, unknown: u16, heard: *
     expect(get(ctx, &address, &within), refused, "a certificate that does not name the address")
     expect(get(ctx, &at(trusted, "/downgrade"), &within), "a redirect from https to http is refused", "https to http")
     check(hitsOf(heard, "/never") == 0, "the http server was not asked")
+}
+
+/// A system with no root certificate at all says so, and does not blame the server's certificate.
+fn noRootsCase(ctx: *FiberContext, dir: *String, trusted: u16) {
+    local empty = format("{}/empty.pem", dir)
+    check(fsWrite(empty.cstr(), ""), "an empty bundle is written")
+    trustSetBundle(empty.cstr())
+    local url = format("https://localhost:{}/ok", trusted as u32)
+    check(get(ctx, &url, &limits()).startsWith("no root certificates on this system"), "no roots are named")
 }
 
 fn timeCases(ctx: *FiberContext, port: u16) {
@@ -265,7 +274,7 @@ fn timeCases(ctx: *FiberContext, port: u16) {
     local free = listener.port()
     listener.close()
     local refused = format("http://127.0.0.1:{}/", free as u32)
-    expect(get(ctx, &refused, &limits()), "could not connect", "nothing listens")
+    check(get(ctx, &refused, &limits()).startsWith("could not connect (error -"), "nothing listens")
 }
 
 /// Appends `value` as `bytes` little-endian bytes.
@@ -376,6 +385,7 @@ fn archiveCases(dir: *String) {
         plainCases(&ctx, &dir, plain.port(), &heard)
         tlsCases(&ctx, trusted.port(), other.port(), unknown.port(), &heard)
         timeCases(&ctx, plain.port())
+        noRootsCase(&ctx, &dir, trusted.port())
         plain.close()
         trusted.close()
         other.close()

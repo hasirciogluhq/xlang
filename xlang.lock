@@ -30,4 +30,3 @@ name = "github.com/hasirciogluhq/xl-xls"
 version = "v0.4.0"
 commit = "db2de04cd708584bc7621c80321b9095b4ff1a5d"
 source = "https://github.com/hasirciogluhq/xl-xls.git"
-indirect = true
