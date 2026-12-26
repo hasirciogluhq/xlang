@@ -15,7 +15,8 @@
 // `$XLANG_MIRROR` replaces both with the files of `<mirror>/sysroot/`, by the last part of their URL. The mirror's `checksums.txt`
 // then holds the hashes of the NuGet packages.
 from "std" import String, Vec, Option, Result, JsonSpan, jsonMembers, jsonPointerGet, jsonText, jsonValid
-from "std" import split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, zip, println
+from "std" import split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, println
+from "github.com/hasirciogluhq/xl-archive" import ZipReader, MemorySource
 from "../core/problem" import Problem, Done, done, fail
 from "../core/host" import variable, join, joinS, parent
 from "../core/release" import sha256Hex, verifiedBytes
@@ -26,7 +27,8 @@ export define SDK_VERSION = "10.0.26100.6584"
 define NUGET = "https://api.nuget.org/v3-flatcontainer"
 define VS_CHANNEL = "https://aka.ms/vs/17/release/channel"
 define MAX_LIST = 134217728      // 128 MiB: the largest channel file or package manifest
-define MAX_PACKAGE = 1073741824  // 1 GiB: the largest package
+define MAX_PACKAGE = 1073741824  // 1 GiB: the largest package, and the largest file in one
+define MAX_ENTRIES = 1048576     // files of one package
 
 /// The licenses the user accepts with `--accept-license`: the SDK's, the WDK's (LICENSE.txt of its package) and Visual Studio's.
 export define SDK_LICENSE = "https://aka.ms/WinSDKLicenseURL"
@@ -120,23 +122,21 @@ fn expected(name: *String, pinned: str) -> Result<String, Problem> {
 /// name differently in every package (`Kernel32.Lib`, `ARM64`), so directories compare without case and file names become lower case.
 fn unpackLibraries(archive: *String, name: *String, inner: *String, dest: *String) -> Done {
     if !files.makeDirAll(dest) { return notWritten(dest) }
+    local source = MemorySource(archive)
+    local zip = ZipReader(source)
+    if zip.load(MAX_ENTRIES).isErr() { return fail<bool>("E0792", format("{} is not a ZIP archive", name), String("download again")) }
     local count = 0
-    switch zip.list(archive) {
-        case Result.Err(e) { return fail<bool>("E0792", format("{} is not a ZIP archive", name), String("download again")) }
-        case Result.Ok(entries) {
-            for e in entries {
-                local path = e.name.toLowerAscii()
-                local dir = parent(&path)
-                if !path.endsWith(".lib") || !dir.endsWith(inner.asStr()) { continue }
-                local parts = split(path.asStr(), "/")
-                local file = joinS(dest, parts.get(parts.length() - 1))
-                switch zip.contents(archive, e) {
-                    case Result.Err(why) { return fail<bool>("E0792", format("{} in {} is damaged", &path, name), String("download again")) }
-                    case Result.Ok(data) { if !fsWrite(file.cstr(), data.asStr()) { return notWritten(&file) } }
-                }
-                count++
-            }
+    for i in 0..zip.length() {
+        local path = zip.get(i).entry.name.toLowerAscii()
+        local dir = parent(&path)
+        if !path.endsWith(".lib") || !dir.endsWith(inner.asStr()) { continue }
+        local parts = split(path.asStr(), "/")
+        local file = joinS(dest, parts.get(parts.length() - 1))
+        switch zip.contents(i, MAX_PACKAGE) {
+            case Result.Err(why) { return fail<bool>("E0792", format("{} in {} is damaged", &path, name), String("download again")) }
+            case Result.Ok(data) { if !fsWrite(file.cstr(), data.asStr()) { return notWritten(&file) } }
         }
+        count++
     }
     if count == 0 { return fail<bool>("E0793", format("{} has no {}/*.lib", name, inner), String("report it: Microsoft changed the package")) }
     return done()

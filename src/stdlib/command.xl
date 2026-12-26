@@ -44,8 +44,7 @@ fn installStd(tag: *String) -> Done {
     println("downloading {} {}", &asset, tag)
     local data = fetchAsset(STD_REPO, tag, asset.asStr())?
     local partial = format("{}.partial", &dir)
-    files.removeAll(&partial)
-    unpack(&data, &partial)?
+    unpack(&data.file, &partial)?
     local inner = format("xl-std_{}", &version)
     local tree = joinS(&partial, &inner)
     local index = join(&tree, "index.xl")

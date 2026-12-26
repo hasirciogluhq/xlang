@@ -7,8 +7,8 @@
 // It exits with 0 when every check held; each one that did not is printed.
 from "std" import String, Vec, Result, println, format, fsReadAllString, fsWrite, files
 from "std/os/args" import fromArgv
-from "std" import sha256, hexEncode, crc32, tar
-from "github.com/hasirciogluhq/xl-compress" import gzip
+from "std" import sha256, hexEncode, crc32
+from "github.com/hasirciogluhq/xl-archive" import TarWriter, StringSink, GzipSink
 from "../../src/core/release" import unpack
 from "github.com/hasirciogluhq/xl-fiber/runtime" import FiberContext, nowMs
 from "github.com/hasirciogluhq/xl-fiber/fiber" import ERR_CLOSED
@@ -320,20 +320,37 @@ fn zipOf(name: str, data: str) -> String {
     return out
 }
 
-fn tarGz(name: str, link: str) -> String {
-    local w = tar.Writer()
-    local data = String("evil")
+/// A tar.gz of the file `good`, a symbolic link `link` to `target` when one is given, and the file `name`.
+fn tarGz(name: str, target: str) -> String {
+    local out = String()
+    local sink = StringSink(&out)
+    local packed = GzipSink(sink, 6)
+    local w = TarWriter(packed)
+    local data = "evil"
     local first = String("good")
-    w.addFile(&first, &data, 420, 0)
-    if link.len > 0 {
+    w.beginFile(&first, data.len as u64, 493, 0).unwrap()
+    w.write(data).unwrap()
+    w.endFile().unwrap()
+    if target.len > 0 {
         local at = String("link")
-        local to = String(link)
-        w.addSymlink(&at, &to, 0)
+        local to = String(target)
+        w.addSymlink(&at, &to, 0).unwrap()
     }
     local path = String(name)
-    w.addFile(&path, &data, 420, 0)
-    local plain = w.finish()
-    return gzip(&plain, 6)
+    w.beginFile(&path, data.len as u64, 420, 0).unwrap()
+    w.write(data).unwrap()
+    w.endFile().unwrap()
+    w.finish().unwrap()
+    packed.finish().unwrap()
+    return out
+}
+
+/// Unpacks the bytes `archive` into `dest`; false when it is refused.
+fn unpacked(archive: *String, dest: *String) -> bool {
+    local file = format("{}.archive", dest)
+    defer files.removeFile(&file)
+    check(fsWrite(file.cstr(), archive.asStr()), "the archive of the case is written")
+    return unpack(&file, dest).isOk()
 }
 
 /// A release archive is checked against checksums.txt and still not trusted with where its files go.
@@ -347,16 +364,30 @@ fn archiveCases(dir: *String) {
     bad.push(tarGz("../evil", ""))
     bad.push(tarGz(absolute.asStr(), ""))
     bad.push(tarGz("a/../../evil", ""))
+    bad.push(tarGz("file", ".."))
+    bad.push(tarGz("link/evil", "sub"))         // writing through a link of the archive
+    bad.push(tarGz("good", ""))                 // one file twice
     bad.push(zipOf("../evil", "evil"))
     bad.push(zipOf("a\\..\\..\\evil", "evil"))
+    bad.push(String("neither tar.gz nor zip"))
     for archive in bad {
-        check(unpack(archive, &dest).isErr(), "an archive with a name outside is refused")
-        check(!files.exists(&outside) && !files.exists(&format("{}/good", &dest)), "a refused archive writes nothing")
+        check(!unpacked(archive, &dest), "a bad archive is refused")
+        check(!files.exists(&outside), "nothing is written outside the destination")
+        check(!files.exists(&dest), "a refused archive leaves no destination")
     }
-    check(unpack(&tarGz("link/evil", ".."), &dest).isOk(), "an archive with a link unpacks")
-    check(!files.exists(&outside), "a link is not followed out of the destination")
-    check(files.exists(&format("{}/link/evil", &dest)), "the link was not made")
-    check(unpack(&zipOf("good", "evil"), &dest).isOk(), "a ZIP unpacks")
+    // Names that differ in case only are two files on Linux and one elsewhere.
+#if os == "linux"
+    check(unpacked(&tarGz("Good", ""), &dest), "names differing in case unpack")
+#else
+    check(!unpacked(&tarGz("Good", ""), &dest), "names differing in case are refused")
+#endif
+#if os != "windows"
+    check(unpacked(&tarGz("file", "good"), &dest), "a link that stays inside is made")
+    local linked = format("{}/link", &dest)
+    check(fsReadAllString(linked.cstr()).equals("evil"), "the link leads to its file")
+#endif
+    check(unpacked(&zipOf("new", "evil"), &dest), "a ZIP unpacks")
+    check(!files.exists(&format("{}/good", &dest)), "unpacking replaces the destination")
     files.removeAll(&dest)
 }
 

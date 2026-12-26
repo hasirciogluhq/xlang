@@ -21,7 +21,6 @@ from "../core/version" import VERSION
 from "std" import semverCompare
 
 define REPO = "hasirciogluhq/xlang"
-define MODE_EXECUTABLE = 493        // 0755: archive extraction does not carry file modes
 
 class Options {
     spec: String
@@ -56,12 +55,11 @@ fn replace(binary: *String, tag: *String) -> Done {
     local dir = parent(binary)
     local leaf = format(".xl-update-{}", processId())
     local work = joinS(&dir, &leaf)
-    files.removeAll(&work)
     defer files.removeAll(&work)
-    unpack(&data, &work)?
+    unpack(&data.file, &work)?
     local name = exe("xl")
     local fresh = joinS(&work, &name)
-    if !files.exists(&fresh) || !files.chmod(&fresh, MODE_EXECUTABLE) {
+    if !files.exists(&fresh) {
         return fail<bool>("E0793", format("{} has no xl binary at its root", &asset), String("the release is broken; pick another version"))
     }
     local check = Line(&fresh)

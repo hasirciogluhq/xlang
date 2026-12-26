@@ -1,16 +1,16 @@
 // GitHub releases of the xlang repositories (`hasirciogluhq/xlang`, `xlc`, `xl-std`): their tags, one asset checked against the
-// release's `checksums.txt` (`sha256sum` format: `<hex>  <name>`), and unpacking a `.tar.gz` or `.zip` asset.
+// release's `checksums.txt` (`sha256sum` format: `<hex>  <name>`), and unpacking a `.tar.gz` or `.zip` asset (xl-archive).
 //
 // Assets come from `https://github.com/<repository>/releases/download/<tag>/<asset>`. `$XLANG_MIRROR` replaces GitHub with a
 // directory laid out as `<mirror>/<repository>/<tag>/<asset>`, whose tag directories are the tags: for machines without access
 // to GitHub and for the tests, which never use the network.
-from "std" import String, Vec, Option, Result, sha256, hexEncode, split, splitAsciiWhitespace, format, eprintln, fsReadAllString
-from "std" import tar, zip, files
+from "std" import String, Vec, Option, Result, sha256, hexEncode, split, splitAsciiWhitespace, format, eprintln, fsReadAllString, fsWrite
+from "std" import files
 from "problem" import Problem, Done, done, fail
 from "host" import variable, join, joinS
 from "git" import remoteTags, names
 from "tag" import pick, bare
-from "github.com/hasirciogluhq/xl-compress" import gunzip
+from "github.com/hasirciogluhq/xl-archive" import extractFile, extractOptions, ArchiveError
 from "../build/scratch" import scratchDir
 from "../download/fetch" import fetchText, fetchFile
 from "../download/rules" import DownloadError, errorText
@@ -57,7 +57,7 @@ export fn pickPublished(repository: str, tags: *Vec<String>, spec: *String, pre:
             case Result.Err(_) { break }
         }
     }
-    return unpublished(repository, &tag)
+    return unpublished<String>(repository, &tag)
 }
 
 /// The tags of the release repository `repository` (`owner/name`).
@@ -96,9 +96,9 @@ fn assetUrl(repository: str, tag: *String, asset: *String) -> String {
     return format("https://github.com/{}/releases/download/{}/{}", repository, tag, asset)
 }
 
-fn downloadFailed(url: *String, why: *DownloadError) -> Result<String, Problem> {
+fn downloadFailed(url: *String, why: *DownloadError) -> Done {
     local text = errorText(why)
-    return fail<String>("E0791", format("could not download {}: {}", url, &text), String("check the network and that the release exists"))
+    return fail<bool>("E0791", format("could not download {}: {}", url, &text), String("check the network and that the release exists"))
 }
 
 /// The bytes at `url` whose SHA-256 is `want`. They pass through a file in the temporary directory, which is gone afterwards.
@@ -136,26 +136,44 @@ fn sumsOf(repository: str, tag: *String) -> Result<Option<String>, Problem> {
     }
 }
 
-fn unpublished(repository: str, tag: *String) -> Result<String, Problem> {
-    return fail<String>("E0791", format("the release {} of {} has no checksums.txt", tag, repository), String("its files are not uploaded yet, or it is broken: try again later or name another version"))
+fn unpublished<T>(repository: str, tag: *String) -> Result<T, Problem> {
+    return fail<T>("E0791", format("the release {} of {} has no checksums.txt", tag, repository), String("its files are not uploaded yet, or it is broken: try again later or name another version"))
 }
 
-fn mismatch(name: *String, have: *String, want: *String) -> Result<String, Problem> {
-    return fail<String>("E0792", format("{} does not match checksums.txt (sha256 {}, expected {})", name, have, want), String("download again; if it persists, report the release"))
+fn mismatch(name: *String, have: *String, want: *String) -> Done {
+    return fail<bool>("E0792", format("{} does not match checksums.txt (sha256 {}, expected {})", name, have, want), String("download again; if it persists, report the release"))
 }
 
-/// The bytes of the asset `name`, whose SHA-256 has to be `want`.
-fn checkedAsset(repository: str, tag: *String, name: *String, want: *String) -> Result<String, Problem> {
+/// A release asset that matched checksums.txt, as a file in a temporary directory that is removed with this value.
+export class Asset {
+    dir: String
+    file: String
+
+    fn init(self, dir: String) {
+        self.dir = dir
+        self.file = join(&self.dir, "asset")
+    }
+
+    fn drop(self) {
+        if self.dir.length() > 0 { files.removeAll(&self.dir) }
+    }
+}
+
+/// Puts the asset `name`, whose SHA-256 has to be `want`, into the file `into`.
+fn store(repository: str, tag: *String, name: *String, want: *String, into: *String) -> Done {
     local mirror = variable("XLANG_MIRROR")
     if mirror.length() > 0 {
         local data = mirrored(&mirror, repository, tag, name)?
         local have = sha256Hex(&data)
         if !have.equals(want) { return mismatch(name, &have, want) }
-        return Result.Ok(data)
+        if !fsWrite(into.cstr(), data.asStr()) {
+            return fail<bool>("E0793", format("could not write {}", into), String("check TMPDIR and the free space"))
+        }
+        return done()
     }
     local url = assetUrl(repository, tag, name)
-    switch verifiedBytes(&url, want, MAX_ARCHIVE) {
-        case Result.Ok(data) { return Result.Ok(data.clone()) }
+    switch fetchFile(&url, into, want, MAX_ARCHIVE) {
+        case Result.Ok(_) { return done() }
         case Result.Err(e) {
             local why = &e
             switch *why {
@@ -177,10 +195,10 @@ export fn sha256Hex(data: *String) -> String {
 
 /// Downloads `asset` of the release `tag` and checks it against the release's `checksums.txt`. E0792 when the list has no line
 /// for it or the hash differs: nothing unverified is ever installed.
-export fn fetchAsset(repository: str, tag: *String, asset: str) -> Result<String, Problem> {
+export fn fetchAsset(repository: str, tag: *String, asset: str) -> Result<Asset, Problem> {
     local name = String(asset)
     local found = sumsOf(repository, tag)?
-    if found.isNone() { return unpublished(repository, tag) }
+    if found.isNone() { return unpublished<Asset>(repository, tag) }
     local sums = found.unwrap()
     local want = String()
     local binary = format("*{}", &name)      // `sha256sum -b` marks the name with `*`
@@ -191,32 +209,40 @@ export fn fetchAsset(repository: str, tag: *String, asset: str) -> Result<String
         }
     }
     if want.length() == 0 {
-        return fail<String>("E0792", format("checksums.txt of {} {} has no entry for {}", repository, tag, &name), String("the release is incomplete; pick another version"))
+        return fail<Asset>("E0792", format("checksums.txt of {} {} has no entry for {}", repository, tag, &name), String("the release is incomplete; pick another version"))
     }
-    return checkedAsset(repository, tag, &name, &want)
+    local got = Asset(scratchDir("download")?)
+    store(repository, tag, &name, &want, &got.file)?
+    return Result.Ok(got)
 }
 
-/// Unpacks a `.tar.gz` (gzip magic 1f 8b, https://www.rfc-editor.org/rfc/rfc1952) or `.zip` (local header `PK\3\4`) archive into
-/// `dest` (created when missing).
+/// Unpacks the `.tar.gz` or `.zip` file `archive` into `dest`, which is replaced: it ends up holding the archive's entries, or
+/// does not exist at all when one of them is refused (a name or link that leaves it, two names for one file) or cannot be written.
 export fn unpack(archive: *String, dest: *String) -> Done {
-    if archive.startsWith("PK\x03\x04") {
-        switch zip.extract(archive, dest) {
-            case Result.Err(e) { return unpackFailed(dest) }
-            case Result.Ok(n) { return done() }
+    files.removeAll(dest)
+    local options = extractOptions()
+    options.maxBytes = MAX_ARCHIVE
+    switch extractFile(archive, dest, options) {
+        case Result.Ok(_) { return done() }
+        case Result.Err(why) {
+            files.removeAll(dest)
+            return refused(why, dest)
         }
     }
-    switch gunzip(archive, MAX_ARCHIVE) {
-        case Result.Err(_) { return fail<bool>("E0792", String("the archive is neither gzip nor zip"), String("download again")) }
-        case Result.Ok(plain) {
-            switch tar.extract(&plain, dest) {
-                case Result.Err(e) { return unpackFailed(dest) }
-                case Result.Ok(n) { }
-            }
-        }
-    }
-    return done()
 }
 
-fn unpackFailed(dest: *String) -> Done {
-    return fail<bool>("E0793", format("could not unpack the archive into {}", dest), String("check that the directory is writable and the archive is intact"))
+fn refused(why: ArchiveError, dest: *String) -> Done {
+    local broken = "the release is broken; pick another version"
+    switch why {
+        case ArchiveError.Truncated, ArchiveError.Corrupt, ArchiveError.Checksum, ArchiveError.Unsupported {
+            return fail<bool>("E0792", String("the archive is damaged, or neither tar.gz nor zip"), String("download again"))
+        }
+        case ArchiveError.UnsafePath { return fail<bool>("E0793", String("the archive has a file name that is not safe to unpack"), String(broken)) }
+        case ArchiveError.UnsafeLink { return fail<bool>("E0793", String("the archive has a link that leads out of it"), String(broken)) }
+        case ArchiveError.Exists { return fail<bool>("E0793", String("the archive names one file twice (on this system names may differ in case only)"), String(broken)) }
+        case ArchiveError.Limit { return fail<bool>("E0793", String("the archive unpacks to more than 1 GiB or too many files"), String(broken)) }
+        case ArchiveError.Io {
+            return fail<bool>("E0793", format("could not unpack the archive into {}", dest), String("check that the directory is writable and the disk has space"))
+        }
+    }
 }

@@ -1,7 +1,7 @@
 # src: the `xl` tool
 
 `xl` is written in xlang and uses packages (`xlang.toml`, `xlang.lock` at the root): xl-fiber and xl-http for downloads,
-xl-compress for gzip. A released earlier `xl`, the bootstrap, installs them and builds the new one:
+xl-archive for tar.gz and ZIP. A released earlier `xl`, the bootstrap, installs them and builds the new one:
 
 ```bash
 scripts/build.sh '-DxlVersion="1.0.0-dev"' -o xl       # with XLC and XLANG_STD, or the bootstrap's active toolchain

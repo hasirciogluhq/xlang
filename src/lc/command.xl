@@ -20,7 +20,6 @@ from "../core/proc" import Line, capture
 from "toolchain" import activeTags, activateXlc, cleanReleases, releaseDir, removeRelease, xlcBinary, installed
 
 define XLC_REPO = "hasirciogluhq/xlc"
-define MODE_EXECUTABLE = 493        // 0755: tar.extract does not carry file modes
 
 export fn lcUsage() {
     println("usage: xl lc <command> [arguments]")
@@ -48,11 +47,10 @@ fn installXlc(tag: *String) -> Done {
     println("downloading {} {}", &asset, tag)
     local data = fetchAsset(XLC_REPO, tag, asset.asStr())?
     local partial = format("{}.partial", &dir)
-    files.removeAll(&partial)
-    unpack(&data, &partial)?
+    unpack(&data.file, &partial)?
     local name = exe("xlc")
     local binary = joinS(&partial, &name)
-    if !files.exists(&binary) || !files.chmod(&binary, MODE_EXECUTABLE) {
+    if !files.exists(&binary) {
         files.removeAll(&partial)
         return fail<bool>("E0793", format("{} has no xlc binary at its root", &asset), String("the release is broken; pick another version"))
     }

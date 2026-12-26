@@ -1,6 +1,12 @@
 # xlang.lock: written by `xl pkg`; do not edit.
 
 [[package]]
+name = "github.com/hasirciogluhq/xl-archive"
+version = "v0.1.0"
+commit = "30987c16e806d86ec43702410e7591158c727961"
+source = "https://github.com/hasirciogluhq/xl-archive.git"
+
+[[package]]
 name = "github.com/hasirciogluhq/xl-color"
 version = "v0.1.3"
 commit = "bc04e6b2adf181377f7877e7245b0d88009c7415"
@@ -9,8 +15,8 @@ indirect = true
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-compress"
-version = "v0.1.0"
-commit = "68e185de03214b51c2714342662576727a08df23"
+version = "v0.1.1"
+commit = "8ddc73fec7c2cb13ca8f0a7ee261c54d8c0ae2ef"
 source = "https://github.com/hasirciogluhq/xl-compress.git"
 
 [[package]]
