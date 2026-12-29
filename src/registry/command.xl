@@ -1,0 +1,247 @@
+// `xl search` and `xl pkg info`: what the package index knows (xlang-docs/compiler/packages.md "The package index").
+//
+//   search <words> [--keyword K] [--sort S] [--limit N] [--json]   packages by name, keyword and description
+//   pkg info <package[@version]> [--json]                          one package at a version, its newest without one
+//
+// `--json` prints the objects of the index's API as they came.
+from "std" import String, Vec, Option, Result, JsonWriter, println, format
+from "std/testing" import assert
+from "../core/options" import Words, asksHelp
+from "../core/problem" import Problem, Done, done, fail, finish
+from "../pkg/spec" import isShortName, splitRef
+from "../pkg/manifest" import checkName, checkVersion
+from "index" import Registry, Query, Found, Package, IndexError, indexProblem, isSort, SORTS, MOST_FOUND
+from "guard" import Guard, riskText
+
+/// The number of versions `xl pkg info` prints; `--json` has all.
+define SHOWN_VERSIONS = 10
+define MAX_WORDS = 100              // bytes; the index takes a longer search for an empty one
+define MAX_KEYWORD = 40
+
+// ---- search ----
+
+/// Whether the index can take the search; E0740 otherwise.
+export fn checkQuery(q: *Query) -> Done {
+    if q.words.length() > MAX_WORDS { return fail<bool>("E0740", format("a search has at most {} bytes", MAX_WORDS), String("search for fewer words")) }
+    if q.keyword.length() > MAX_KEYWORD { return fail<bool>("E0740", format("a keyword has at most {} bytes", MAX_KEYWORD), String()) }
+    if !isSort(&q.sort) { return fail<bool>("E0740", format("cannot sort by `{}`", &q.sort), format("use {}", SORTS)) }
+    return done()
+}
+
+/// `{"total": n, "packages": [...]}` with the packages as the index gave them.
+export fn foundJson(found: *Found) -> String {
+    local w = JsonWriter()
+    w.beginObject()
+    w.key("total")
+    w.valueInt(found.total as i64)
+    w.key("packages")
+    w.beginArray()
+    for p in found.packages {
+        w.sep()
+        w.out.append(&p.raw)
+    }
+    w.endArray()
+    w.endObject()
+    return w.out.clone()
+}
+
+fn counted(n: u64, one: str) -> String { return format("{} {}{}", n, one, n == 1 ? "" : "s") }
+
+fn search(args: *Vec<String>) -> Done {
+    local q = Query()
+    q.sort = String("relevance")
+    q.limit = 20
+    local json = false
+    local any = false
+    local words = Words(args)
+    while words.next() {
+        switch words.value("--keyword")? {
+            case Option.Some(v) {
+                q.keyword = v.clone()
+                any = true
+                continue
+            }
+            case Option.None { }
+        }
+        switch words.value("--sort")? {
+            case Option.Some(v) {
+                q.sort = v.clone()
+                any = true
+                continue
+            }
+            case Option.None { }
+        }
+        switch words.number("--limit", MOST_FOUND)? {
+            case Option.Some(n) {
+                q.limit = n
+                continue
+            }
+            case Option.None { }
+        }
+        if words.word.equals("--json") {
+            json = true
+            continue
+        }
+        if words.word.startsWith("-") { return words.unexpected<bool>("search") }
+        if q.words.length() > 0 { q.words.push(b' ') }
+        q.words.append(&words.word)
+        any = true
+    }
+    if !any { return fail<bool>("E0740", String("`xl search` needs words, a keyword or an order"), String("xl search http server; xl search --sort dependents")) }
+    checkQuery(&q)?
+    local answer = Registry().search(&q)
+    switch *&answer {
+        case Result.Err(e) { return Result.Err(indexProblem(&e, &String("a search"))) }
+        case Result.Ok(found) {
+            if json {
+                println(&foundJson(&found))
+                return done()
+            }
+            for p in found.packages {
+                println("{} {}  ({}used by {})", &p.id, &p.latest, &(p.license.length() > 0 ? format("{}, ", &p.license) : String()), p.dependents)
+                if p.description.length() > 0 { println("    {}", &p.description) }
+            }
+            local shown = found.packages.length() as u64
+            if found.total == 0 { println("no package fits") }
+            else if shown < found.total { println("\n{} of {}; --limit shows more, `xl pkg info <package>` one of them", shown, &counted(found.total, "package")) }
+            else { println("\n{}; `xl pkg info <package>` shows one of them", &counted(shown, "package")) }
+        }
+    }
+    return done()
+}
+
+fn searchUsage() {
+    println("usage: xl search <words> [--keyword <word>] [--sort <order>] [--limit <n>] [--json]")
+    println("")
+    println("Searches the package index by name, keyword and description. All words must fit.")
+    println("")
+    println("  --keyword <word>   only packages with exactly this keyword")
+    println("  --sort <order>     {}", SORTS)
+    println("  --limit <n>        at most n packages, up to {} (default: 20)", MOST_FOUND)
+    println("  --json             the packages as one JSON object")
+    println("")
+    println("Install one with `xl pkg install <package>`, a program with `xl install <package>`. XL_REGISTRY=<url> names another index.")
+}
+
+export fn searchMain(args: *Vec<String>) -> i32 {
+    if args.isEmpty() || asksHelp(args) {
+        searchUsage()
+        return args.isEmpty() ? 2 : 0
+    }
+    return finish(search(args))
+}
+
+// ---- pkg info ----
+
+/// The package `name`, a repository path or a short name, at `version` (empty: the newest). For a short name that is what its owner
+/// published, and a recent change of hands is told in `note`.
+export fn lookUp(name: *String, version: *String, guard: *Guard, note: *String) -> Result<Package, Problem> {
+    local id = name.clone()
+    local at = version.clone()
+    if version.length() > 0 { checkVersion(name, version, false)? }
+    if isShortName(name) {
+        local found = guard.named(name, version, false)?
+        id = found.package.clone()
+        at = found.version.clone()
+        switch *&found.handover {
+            case Option.Some(h) { note.append(format("the name `{}` went from {} to {} within the last 30 days", name, &h.before, &h.now)) }
+            case Option.None { }
+        }
+    } else {
+        checkName(name)?
+    }
+    switch guard.registry.package(&id, &at) {
+        case Result.Ok(p) { return Result.Ok(p) }
+        case Result.Err(e) { return Result.Err(indexProblem(&e, &(at.length() > 0 ? format("{} {}", &id, &at) : id.clone()))) }
+    }
+}
+
+/// The command that adds `p` to a project, or installs it when it is only a program.
+export fn installCommand(p: *Package) -> String {
+    return format("{} {}@{}", p.program && !p.library ? "xl install" : "xl pkg install", &p.id, &p.version)
+}
+
+@test fn aProgramIsInstalledForTheUser() {
+    local p = Package()
+    p.id = String("github.com/a/b")
+    p.version = String("v1.0.0")
+    p.library = true
+    p.program = true
+    assert!(installCommand(&p).equals("xl pkg install github.com/a/b@v1.0.0"))
+    p.library = false
+    assert!(installCommand(&p).equals("xl install github.com/a/b@v1.0.0"))
+}
+
+fn row(name: str, value: *String) {
+    if value.length() > 0 { println("{}{}{}", name, &String(" ").repeat(17 - name.len), value) }
+}
+
+fn joined(parts: *Vec<String>) -> String {
+    local out = String()
+    for p, i in parts {
+        if i > 0 { out.append(", ") }
+        out.append(p)
+    }
+    return out
+}
+
+fn show(p: *Package) {
+    println("{} {}{}", &p.id, &p.version, &(p.version.equals(&p.latest) ? String() : format("  (newest: {})", &p.latest)))
+    if p.description.length() > 0 { println(&p.description) }
+    println("")
+    row("license", &p.license)
+    row("short names", &joined(&p.names))
+    row("keywords", &joined(&p.keywords))
+    row("commit", &p.commit)
+    row("used by", &counted(p.dependents, "package"))
+    local first = "dependencies"
+    for n in p.needs {
+        row(first, &format("{} {}", &n.name, &n.ref))
+        first = " "
+    }
+    if p.needs.isEmpty() { row(first, &String("none")) }
+    first = "versions"
+    for r, i in p.releases {
+        if i == SHOWN_VERSIONS {
+            row(first, &format("and {} more", p.releases.length() - i))
+            break
+        }
+        local notes = String()
+        if r.risks > 0 { notes.append("  [vulnerable]") }
+        if r.moved { notes.append("  [tag moved]") }
+        row(first, &format("{}{}", &r.version, &notes))
+        first = " "
+    }
+    first = "vulnerabilities"
+    for r in p.risks {
+        row(first, &riskText(r))
+        first = " "
+    }
+    if p.risks.isEmpty() { row(first, &String(p.scanned ? "none known" : "not checked yet")) }
+    println("")
+    println(&installCommand(p))
+}
+
+/// `xl pkg info ...`; `args` starts after `info`.
+export fn info(args: *Vec<String>) -> Done {
+    local json = false
+    local spec = String()
+    local words = Words(args)
+    while words.next() {
+        if words.word.equals("--json") { json = true }
+        else if words.word.startsWith("-") || spec.length() > 0 { return words.unexpected<bool>("pkg") }
+        else { spec = words.word.clone() }
+    }
+    if spec.length() == 0 { return fail<bool>("E0740", String("`xl pkg info` needs a package"), String("xl pkg info github.com/user/repo[@v1.2.0] [--json]")) }
+    local (name, version) = splitRef(&spec)
+    local guard = Guard(false)
+    local note = String()
+    local p = lookUp(&name, &version, &guard, &note)?
+    if json {
+        println(&p.raw)
+        return done()
+    }
+    show(&p)
+    if note.length() > 0 { println("note: {}", &note) }
+    return done()
+}

@@ -1,9 +1,9 @@
 // `xl install` and `xl uninstall`: programs from git, for the user rather than for a project (xlang-docs/compiler/packages.md
 // "Installing programs").
 //
-//   install [--source <url|dir>] [--force] <repo[@ref]>...   build the program and put it into $XLANG_HOME/bin
-//   install --list                                           the installed programs
-//   uninstall <name|repo>...                                 remove programs
+//   install [--source <url|dir>] [--force] [--yes] <repo|name[@ref]>...   build the program and put it into $XLANG_HOME/bin
+//   install --list                                                        the installed programs
+//   uninstall <program|repo|name>...                                      remove programs
 //
 // A program is a repository whose xlang.toml stands at its root next to a main.xl, or whose `[package] root` holds one; it is named
 // after the last part of the repository path. It is built with -O2 by the active toolchain and with exactly the packages its own
@@ -12,15 +12,18 @@
 // install leaves the old program in place.
 //
 // $XLANG_HOME/programs.lock records what is installed, in the format of xlang.lock (pkg/lock.xl).
-from "std" import String, Vec, Result, println, format, split, trim, files
+from "std" import String, Vec, Option, Result, println, format, split, files
 from "std/os/process" import id as processId
+from "../core/options" import Words
 from "../core/problem" import Problem, Done, done, fail, finish
 from "../core/host" import join, joinS, exe, variable, xlangHome
 from "../core/git" import cloneTag, cloneCommit
 from "../pkg/manifest" import Dep, load
-from "../pkg/lock" import Lock, Locked, loadLock
+from "../pkg/lock" import Lock, Locked, loadLock, shortCommit
 from "../pkg/resolve" import resolve, newestTag
-from "../pkg/command" import entryOf
+from "../pkg/spec" import entryOf, isShortName, repositoryOf
+from "../pkg/store" import asIndexed
+from "../registry/guard" import Guard
 from "../build/command" import Request, compileLine, compile
 from "../build/setup" import LOCAL_FILE
 
@@ -66,8 +69,6 @@ fn programs() -> Result<Lock, Problem> {
     return Result.Ok(lock)
 }
 
-fn short(commit: *String) -> String { return commit.slice(0, commit.length() < 12 ? commit.length() : 12) }
-
 /// True when the shell finds what is in `dir`. Windows ignores the case of paths and takes both slashes.
 fn onPath(dir: *String) -> bool {
     for entry in split(variable("PATH").asStr(), PATH_SEPARATOR) {
@@ -83,7 +84,7 @@ fn onPath(dir: *String) -> bool {
 }
 
 /// The file to build in the checkout `dir`, with the packages of the program in the store.
-fn prepare(dir: *String, repo: *String) -> Result<String, Problem> {
+fn prepare(dir: *String, repo: *String, guard: *Guard) -> Result<String, Problem> {
     local manifest = join(dir, "xlang.toml")
     // Without its own manifest the build would take the nearest one above, which is some other project's.
     if !files.exists(&manifest) {
@@ -104,13 +105,13 @@ fn prepare(dir: *String, repo: *String) -> Result<String, Problem> {
     local lockFile = join(dir, "xlang.lock")
     local old = loadLock(&lockFile)?
     local none = Vec<String>()
-    local lock = resolve(&m, &old, &none, false)?
+    local lock = resolve(&m, &old, &none, guard)?
     lock.save()?
     return Result.Ok(file)
 }
 
 /// Builds and installs what `d` names, and records it.
-fn installOne(d: *Dep, force: bool) -> Done {
+fn installOne(d: *Dep, force: bool, guard: *Guard) -> Done {
     local installed = programs()?
     local name = nameOf(&d.name)
     for e in installed.entries {
@@ -138,10 +139,16 @@ fn installOne(d: *Dep, force: bool) -> Done {
     if !files.makeDirAll(&work) { return fail<bool>("E0793", format("could not create {}", &work), String("check that XLANG_HOME is writable")) }
     defer files.removeAll(&work)
     println("building {} {}", &d.name, &d.ref)
-    local commit = d.kind.equals("rev") ? cloneCommit(&url, &d.ref, &dir)? : cloneTag(&url, &d.ref, &dir)?
+    local e = Locked()
+    e.name = d.name.clone()
+    e.kind = d.kind.clone()
+    e.ref = d.ref.clone()
+    e.source = url.clone()
+    local indexed = e.isIndexed() ? guard.commitOf(&e.name, &e.ref) : String()
+    e.commit = asIndexed(&e.name, &e.ref, e.byTag() ? cloneTag(&url, &d.ref, &dir)? : cloneCommit(&url, &d.ref, &dir)?, &indexed)?
 
     local r = Request()
-    r.file = prepare(&dir, &d.name)?
+    r.file = prepare(&dir, &d.name, guard)?
     local file = exe(name.asStr())
     local fresh = joinS(&work, &file)
     r.flags.push(String("-O2"))
@@ -156,12 +163,6 @@ fn installOne(d: *Dep, force: bool) -> Done {
     if !files.makeDirAll(&bin) || !files.rename(&fresh, &binary) {
         return fail<bool>("E0793", format("could not write {}", &binary), String("check that the directory is writable, and that the program is not running (Windows)"))
     }
-    local e = Locked()
-    e.name = d.name.clone()
-    e.kind = d.kind.clone()
-    e.ref = d.ref.clone()
-    e.commit = commit
-    e.source = url
     if at >= 0 { installed.entries.remove(at as usize) }
     installed.add(e)
     installed.save()?
@@ -175,7 +176,7 @@ fn list() -> Done {
     if installed.entries.isEmpty() { println("no programs are installed") }
     for e in installed.entries {
         local want = e.want()
-        local commit = short(&e.commit)
+        local commit = shortCommit(&e.commit)
         local gone = files.exists(&binaryOf(&e.name)) ? "" : " [missing]"
         println("{} {} {} {}{}", &nameOf(&e.name), &want, &commit, &e.name, gone)
     }
@@ -183,38 +184,57 @@ fn list() -> Done {
 }
 
 fn install(args: *Vec<String>) -> Done {
-    local wanted = Vec<Dep>()
+    if args.length() == 1 && args.get(0).equals("--list") { return list() }
+    local specs = Vec<String>()
     local source = String()
     local force = false
-    local at: usize = 0
-    while at < args.length() {
-        local a = args.get(at)
-        at++
-        if a.equals("--list") && args.length() == 1 { return list() }
-        if a.equals("--force") { force = true }
-        else if a.equals("--source") && at < args.length() {
-            source = args.get(at).clone()
-            at++
+    local yes = false
+    local words = Words(args)
+    while words.next() {
+        switch words.value("--source")? {
+            case Option.Some(place) {
+                source = place.clone()
+                continue
+            }
+            case Option.None { }
         }
-        else if a.startsWith("--source=") { source = a.slice(9, a.length() - 9) }
-        else if a.startsWith("-") { return fail<bool>("E0740", format("unexpected argument `{}`", a), String("see `xl install --help`")) }
-        else { wanted.push(entryOf(a)?) }
+        if words.word.equals("--force") { force = true }
+        else if words.word.equals("--yes") { yes = true }
+        else if words.word.startsWith("-") { return words.unexpected<bool>("install") }
+        else { specs.push(words.word.clone()) }
     }
-    if wanted.isEmpty() { return fail<bool>("E0740", String("`xl install` needs a repository"), String("xl install github.com/user/repo[@v1.2.0]")) }
-    if source.length() > 0 && wanted.length() > 1 { return fail<bool>("E0740", String("--source belongs to one repository"), String("install them one at a time")) }
+    if specs.isEmpty() { return fail<bool>("E0740", String("`xl install` needs a repository or a name"), String("xl install github.com/user/repo[@v1.2.0]")) }
+    if source.length() > 0 && specs.length() > 1 { return fail<bool>("E0740", String("--source belongs to one repository"), String("install them one at a time")) }
+    local guard = Guard(yes)
+    local wanted = Vec<Dep>()
+    for spec in specs { wanted.push(entryOf(spec, &guard)?) }
     for d in wanted {
         // A directory is recorded with its full path, so that the record means the same from anywhere.
         if source.length() > 0 { d.source = files.isDir(&source) ? files.absolute(&source) : source.clone() }
-        installOne(d, force)?
+        installOne(d, force, &guard)?
     }
     return done()
 }
 
+/// The record of the program `a` names, by the program's name or its repository; -1 when there is none.
+fn recorded(installed: *Lock, a: *String) -> i64 {
+    for e, i in installed.entries { if e.name.equals(a) || nameOf(&e.name).equals(a) { return i as i64 } }
+    return -1
+}
+
 fn uninstall(args: *Vec<String>) -> Done {
+    local guard = Guard(false)
     for a in args {
         local installed = programs()?
-        local at: i64 = -1
-        for e, i in installed.entries { if e.name.equals(a) || nameOf(&e.name).equals(a) { at = i as i64 } }
+        local at = recorded(&installed, a)
+        // What is installed under this name comes first; only then can it be a short name of the package index. Whether the index
+        // knows it or cannot be asked makes no difference: no program is found.
+        if at < 0 && isShortName(a) {
+            switch repositoryOf(a, &guard) {
+                case Result.Ok(repository) { at = recorded(&installed, &repository) }
+                case Result.Err(_) { }
+            }
+        }
         if at < 0 { return fail<bool>("E0740", format("{} is not installed", a), String("see `xl install --list`")) }
         local binary = binaryOf(&installed.entries.get(at as usize).name)
         if files.exists(&binary) && !files.removeFile(&binary) {
@@ -228,16 +248,18 @@ fn uninstall(args: *Vec<String>) -> Done {
 }
 
 fn usage() {
-    println("usage: xl install [--source <url|dir>] [--force] <repo[@ref]>...")
+    println("usage: xl install [--source <url|dir>] [--force] [--yes] <repo|name[@ref]>...")
     println("       xl install --list")
-    println("       xl uninstall <name|repo>...")
+    println("       xl uninstall <program|repo|name>...")
     println("")
     println("Builds a program from its git repository with the active toolchain and puts it into $XLANG_HOME/bin (~/.xlang/bin).")
+    println("A program is named by its repository, github.com/user/tool, or by its short name in the package index (`xl search`).")
     println("The reference is a release tag or a full commit hash; without one the newest stable tag is taken, so the same command")
-    println("updates the program.")
+    println("updates the program. A commit that differs from the one the package index has is refused.")
     println("")
     println("  --source <url|dir>   clone from here instead of https://<repo>.git")
     println("  --force              build it again even when this version is installed")
+    println("  --yes                take a short name that went to another package within the last 30 days without asking")
     println("  --list               show the installed programs")
 }
 

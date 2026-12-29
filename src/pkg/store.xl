@@ -14,9 +14,10 @@ from "../core/problem" import Problem, Done, done, fail
 from "../core/git" import cloneTag, cloneCommit
 from "../core/host" import join, joinS, parent, xlangHome
 from "../core/release" import sha256Hex
+from "../core/text" import percentEncoded
 from "lock" import Locked
 
-define COMMIT_MARK = ".xlang-commit"
+export define COMMIT_MARK = ".xlang-commit"
 define PARTIAL = "partial-"        // no host is called so: the first part of a package name has a dot (`checkName`)
 define SOURCE_DIGITS = 12          // hex digits of the source hash: it only tells the few sources of one name and tag apart
 
@@ -26,35 +27,11 @@ export fn storeDir() -> String {
     return join(&home, "pkg")
 }
 
-/// `text` as a part of a path that Linux, macOS and Windows take: every byte but ASCII letters, digits and `-._~+` as `%XX`
-/// (Windows refuses `< > : " | ? *`: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file). `/` is kept with
-/// `slashes`.
-fn escaped(text: *String, slashes: bool) -> String {
-    local out = String()
-    for c in text.asStr() {
-        local plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
-            || c == b'-' || c == b'.' || c == b'_' || c == b'~' || c == b'+' || (c == b'/' && slashes)
-        if plain { out.push(c) } else { out.append(format("%{:02X}", c as u32)) }
-    }
-    return out
-}
-
-@test fn escapedKeepsWhatEverySystemTakes() {
-    assert!(escaped(&String(), false).length() == 0)
-    assert!(escaped(&String("v1.2.0-rc.1+b_~"), false).equals("v1.2.0-rc.1+b_~"))
-    assert!(escaped(&String("git.sr.ht/~u/r"), true).equals("git.sr.ht/~u/r"))
-}
-
-@test fn escapedWritesTheRestAsHex() {
-    assert!(escaped(&String("release/1"), false).equals("release%2F1"))
-    assert!(escaped(&String("a<b>:\"|\\?*%\n"), true).equals("a%3Cb%3E%3A%22%7C%5C%3F%2A%25%0A"))
-    assert!(escaped(&String("ü"), false).equals("%C3%BC"))
-}
-
-/// The directory of the package `e` relative to the store.
+/// The directory of the package `e` relative to the store. Its parts keep only bytes that Linux, macOS and Windows take in a name
+/// (Windows refuses `< > : " | ? *`: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
 fn packagePath(e: *Locked) -> String {
     local source = sha256Hex(&e.source).slice(0, SOURCE_DIGITS)
-    return format("{}@{}-{}", &escaped(&e.name, true), &escaped(&e.leaf(), false), &source)
+    return format("{}@{}-{}", &percentEncoded(&e.name, "+/"), &percentEncoded(&e.leaf(), "+"), &source)
 }
 
 #if test
@@ -146,6 +123,26 @@ fn agreed(e: *Locked, dir: *String, have: String) -> Result<String, Problem> {
 }
 #endif
 
+/// `commit`, which git delivered for `ref` of the repository `name`, when the package index has the same one or knows none
+/// (`indexed` is empty then); E0746 otherwise.
+export fn asIndexed(name: *String, ref: *String, commit: String, indexed: *String) -> Result<String, Problem> {
+    if indexed.length() == 0 || indexed.equals(&commit) { return Result.Ok(commit) }
+    return fail<String>("E0746", format("{} {} is commit {} in its repository, but the package index has {}", name, ref, &commit, indexed),
+        format("the tag was moved after it was published: ask the author, take another version, or pin the commit you trust with `{}@<commit>`", name))
+}
+
+#if test
+@test fn aCommitTheIndexKnowsOtherwiseIsRefused() {
+    local (name, ref, other) = (String("github.com/user/repo"), String("v1.0.0"), String("beef"))
+    assert!(asIndexed(&name, &ref, String(COMMIT), &String()).isOk())
+    assert!(asIndexed(&name, &ref, String(COMMIT), &String(COMMIT)).isOk())
+    switch asIndexed(&name, &ref, String(COMMIT), &other) {
+        case Result.Ok(_) { assert!(false) }
+        case Result.Err(p) { assert!(p.code.equals("E0746") && p.message.contains(COMMIT) && p.message.contains("beef")) }
+    }
+}
+#endif
+
 /// Moves the finished download `partial` to `dir`; false when a package stands there already, or the store cannot be written.
 fn place(partial: *String, dir: *String) -> bool {
     local up = parent(dir)
@@ -161,11 +158,12 @@ fn place(partial: *String, dir: *String) -> bool {
 }
 
 /// Makes sure the store holds the package `e` and returns its commit. `e.commit` is the locked commit, or empty when the lock has
-/// none: a stored package that disagrees is E0741, a tag that now names another commit E0744.
-export fn fetch(e: *Locked) -> Result<String, Problem> {
+/// none: a stored package that disagrees is E0741, a tag that now names another commit E0744. `indexed` is the commit the package
+/// index has, or empty (`asIndexed`).
+export fn fetch(e: *Locked, indexed: *String) -> Result<String, Problem> {
     local dir = packageDir(e)
     local have = storedCommit(&dir)
-    if have.length() > 0 { return agreed(e, &dir, have) }
+    if have.length() > 0 { return asIndexed(&e.name, &e.ref, agreed(e, &dir, have)?, indexed) }
 
     local store = storeDir()
     if !files.makeDirAll(&store) { return notWritten(&store) }
@@ -176,6 +174,7 @@ export fn fetch(e: *Locked) -> Result<String, Problem> {
     if e.commit.length() > 0 && !commit.equals(&e.commit) {
         return fail<String>("E0744", format("tag {} of {} moved: it is commit {} now, xlang.lock says {}", &ref, &e.source, &commit, &e.commit), String("release tags must never move; ask the author, or update to another tag"))
     }
+    commit = asIndexed(&e.name, &e.ref, commit, indexed)?
     // The store keeps a plain source tree: no `.git`, plus the commit mark.
     local git = join(&partial, ".git")
     local mark = join(&partial, COMMIT_MARK)

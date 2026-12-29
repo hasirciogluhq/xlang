@@ -13,7 +13,8 @@ from "../core/git" import remoteTags, names, remoteBranch
 from "../core/host" import join, joinS
 from "manifest" import Manifest, Dep, load
 from "lock" import Lock, Locked
-from "store" import fetch, packageDir
+from "store" import fetch, isStored, packageDir
+from "../registry/guard" import Guard
 
 /// A dependency waiting to be resolved: the entry, who needs it (empty for the project) and the directory its relative paths start at.
 class Want {
@@ -39,9 +40,10 @@ export fn newestTag(url: *String) -> Result<String, Problem> {
     return pick(&all, &any, false)
 }
 
-/// Resolves every dependency of `m` against `old` and returns the new lock. `fresh` lists the names whose `latest` ignores the lock;
-/// `all` makes every `latest` ignore it.
-export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, all: bool) -> Result<Lock, Problem> {
+/// Resolves every dependency of `m` against `old` and returns the new lock. `fresh` lists the names whose `latest` ignores the lock.
+/// `guard` asks the package index about each version that is new to the lock or has to be downloaded; a project whose lock and store
+/// are complete asks nobody.
+export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, guard: *Guard) -> Result<Lock, Problem> {
     local root = m.root()
     local out = Lock(&old.file)
     local queue: Vec<Want> = Vec<Want>()
@@ -81,7 +83,7 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, all: bool) -> R
         if !direct && m.find(&d.name) >= 0 { continue }
         local written = d.url()
         local url = relative(&base, &written)
-        local refresh = all
+        local refresh = false
         for f in fresh { if f.equals(&d.name) { refresh = true } }
         // The locked entry of the same kind, when the manifest still asks for what it records (any tag for `latest`).
         local lockedAt = old.find(&d.name)
@@ -108,7 +110,8 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, all: bool) -> R
             e.commit = locked.commit.clone()
         }
         local dir = packageDir(&e)
-        e.commit = fetch(&e)?
+        local indexed = e.isIndexed() && !isStored(&e) ? guard.commitOf(&e.name, &e.ref) : String()
+        e.commit = fetch(&e, &indexed)?
         out.add(e)
         enqueue(&queue, &dir, &d.name)?
     }

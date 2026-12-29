@@ -25,6 +25,9 @@ export class Locked {
         self.indirect = false
     }
 
+    /// True for a version from the repository the name says: what the package index has a commit for.
+    fn isIndexed(self) -> bool { return self.kind.equals("version") && self.source.equals(&format("https://{}.git", &self.name)) }
+
     /// True for `version` and `tag`, which a tag of the repository names; a `branch` and a `rev` are a commit.
     fn byTag(self) -> bool { return self.kind.equals("version") || self.kind.equals("tag") }
 
@@ -47,6 +50,9 @@ export class Locked {
         return l
     }
 }
+
+/// The first 12 digits of a commit, for messages.
+export fn shortCommit(commit: *String) -> String { return commit.slice(0, commit.length() < 12 ? commit.length() : 12) }
 
 export class Lock {
     file: String

@@ -1,0 +1,161 @@
+// Looking into the source of a package without adding it to a project: its files and the text of one. The package comes from the package
+// store, or is downloaded into it, so a second look needs no network.
+//
+// The files are somebody else's: a symbolic link is neither listed nor followed, and no path leaves the package.
+from "std" import String, Vec, Option, Result, format, files, fsReadAllString, fsStat, utf8Valid
+from "std/testing" import assert
+from "../core/host" import joinS
+from "../core/problem" import Problem, fail
+from "../registry/guard" import Guard
+from "../registry/index" import IndexError, indexProblem
+from "lock" import Locked
+from "manifest" import checkName, checkVersion, isCommit
+from "resolve" import newestTag
+from "spec" import isShortName
+from "store" import COMMIT_MARK, fetch, packageDir
+
+define MAX_FILE = 1048576       // bytes of the largest file that is read
+define MAX_FILES = 5000         // of a list
+define MAX_DEPTH = 32           // of directories
+
+/// A package version in the package store.
+export class Opened {
+    name: String
+    ref: String
+    commit: String
+    dir: String
+}
+
+/// The package `name`, a repository path or a short name, at `ref`: a release tag, a full commit hash, or empty for the newest release.
+export fn open(name: *String, ref: *String, guard: *Guard) -> Result<Opened, Problem> {
+    local e = Locked()
+    e.name = name.clone()
+    e.ref = ref.clone()
+    e.kind = String(isCommit(ref) ? "rev" : "version")
+    if ref.length() > 0 && !isCommit(ref) { checkVersion(name, ref, false)? }
+    local indexed = String()
+    if isShortName(name) {
+        local found = guard.named(name, &(isCommit(ref) ? String() : ref.clone()), false)?
+        e.name = found.package.clone()
+        if ref.length() == 0 { e.ref = found.version.clone() }
+        if !isCommit(ref) { indexed = found.commit.clone() }
+    } else {
+        checkName(name)?
+    }
+    e.source = format("https://{}.git", &e.name)
+    if e.ref.length() == 0 { e.ref = newestTag(&e.source)? }
+    if e.kind.equals("rev") { e.commit = e.ref.clone() }
+    else if indexed.length() == 0 { indexed = guard.commitOf(&e.name, &e.ref) }
+    local o = Opened()
+    o.commit = fetch(&e, &indexed)?
+    o.dir = packageDir(&e)
+    o.name = e.name.clone()
+    o.ref = e.ref.clone()
+    return Result.Ok(o)
+}
+
+/// Whether `path` names something below a directory: parts without `..`, a drive, a backslash or a leading slash.
+fn isInside(path: *String) -> bool {
+    if path.length() == 0 || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") { if part.length() == 0 || part.equals(".") || part.equals("..") { return false } }
+    for c in path.asStr() { if c < 0x20 { return false } }
+    return true
+}
+
+@test fn aPathLeavesAPackageByNoForm() {
+    for good in ["a", "src/index.xl", ".github/x.yml", "a..b/c"] { assert!(isInside(&String(*good))) }
+    for bad in ["", "/", "/etc/passwd", "../a", "a/../../b", "a//b", "./a", "a/", "C:/x", "a\\..\\b", "a\nb"] { assert!(!isInside(&String(*bad))) }
+}
+
+fn outside<T>(path: *String) -> Result<T, Problem> {
+    return fail<T>("E0740", format("`{}` is no path inside a package", path), String("write it as list_files gives it, e.g. src/index.xl"))
+}
+
+/// The place of `path` in the package; None when a part of it is a symbolic link or is not there.
+fn placeOf(o: *Opened, path: *String) -> Option<String> {
+    local at = o.dir.clone()
+    for part in path.split("/") {
+        at = joinS(&at, part)
+        if files.isSymlink(&at) || !files.exists(&at) { return Option.None }
+    }
+    return Option.Some(at)
+}
+
+/// The files below `under` (empty: all) with their paths in the package, sorted.
+export fn list(o: *Opened, under: *String) -> Result<Vec<String>, Problem> {
+    local out = Vec<String>()
+    local start = under.endsWith("/") ? under.slice(0, under.length() - 1) : under.clone()
+    if start.length() > 0 {
+        if !isInside(&start) { return outside<Vec<String>>(under) }
+        switch placeOf(o, &start) {
+            case Option.Some(dir) { if files.isDir(&dir) { collect(&dir, &start, 0, &out) } }
+            case Option.None { }
+        }
+        if out.isEmpty() { return fail<Vec<String>>("E0740", format("{} {} has no directory {}", &o.name, &o.ref, &start), String()) }
+    } else {
+        collect(&o.dir, &start, 0, &out)
+    }
+    out.sortBy(fn(a: *String, b: *String) -> i32 { return a.compare(b) })
+    return Result.Ok(out)
+}
+
+/// Adds the files below `dir`, whose path in the package is `prefix`, to `out`.
+fn collect(dir: *String, prefix: *String, depth: usize, out: *Vec<String>) {
+    if depth > MAX_DEPTH { return }
+    for name in files.listDir(dir) {
+        if out.length() >= MAX_FILES { return }
+        if depth == 0 && prefix.length() == 0 && name.equals(COMMIT_MARK) { continue }
+        local at = joinS(dir, name)
+        if files.isSymlink(&at) { continue }
+        local path = prefix.length() == 0 ? name.clone() : joinS(prefix, name)
+        if files.isDir(&at) { collect(&at, &path, depth + 1, out) } else { out.push(path) }
+    }
+}
+
+/// The text of the file `path` of the package.
+export fn read(o: *Opened, path: *String) -> Result<String, Problem> {
+    if !isInside(path) { return outside<String>(path) }
+    switch placeOf(o, path) {
+        case Option.Some(file) {
+            local stat = fsStat(file.cstr())
+            if files.isDir(&file) || !stat.ok { return fail<String>("E0740", format("{} is no file", path), String()) }
+            if stat.size > MAX_FILE { return fail<String>("E0740", format("{} has {} bytes; at most {} are read", path, stat.size, MAX_FILE), String()) }
+            local text = fsReadAllString(file.cstr())
+            if !utf8Valid(&text) { return fail<String>("E0740", format("{} is no text in UTF-8", path), String()) }
+            return Result.Ok(text)
+        }
+        case Option.None { return fail<String>("E0740", format("{} {} has no file {}", &o.name, &o.ref, path), String()) }
+    }
+}
+
+/// `count` lines of `text` from line `first` (from 1) on; a last line says when more follow.
+export fn linesOf(text: *String, first: usize, count: usize) -> String {
+    local out = String()
+    local line: usize = 1
+    local start: usize = 0
+    for c, i in text.asStr() {
+        if c != b'\n' { continue }
+        if line >= first && line - first < count { out.append(&text.slice(start, i + 1 - start)) }
+        start = i + 1
+        line++
+    }
+    // The last line may lack its line end.
+    if start < text.length() {
+        if line >= first && line - first < count { out.append(&text.slice(start, text.length() - start)) }
+        line++
+    }
+    local total = line - 1
+    if first > total { return format("(there are only {} lines)", total) }
+    if total - first >= count { out.append(format("(lines {} to {} of {}; `from` asks for more)", first, first + count - 1, total)) }
+    return out
+}
+
+@test fn linesAreCutAndTheRestIsTold() {
+    local text = String("a\nb\nc")
+    assert!(linesOf(&text, 1, 10).equals("a\nb\nc"))
+    assert!(linesOf(&text, 3, 1).equals("c"))
+    assert!(linesOf(&text, 2, 1).equals("b\n(lines 2 to 2 of 3; `from` asks for more)"))
+    assert!(linesOf(&text, 4, 1).equals("(there are only 3 lines)"))
+    assert!(linesOf(&String(), 1, 5).equals("(there are only 0 lines)"))
+    assert!(linesOf(&String("a\n"), 1, 1).equals("a\n"))
+}
