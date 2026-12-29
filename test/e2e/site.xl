@@ -1,0 +1,74 @@
+// An HTTP server on the loopback interface that stands for the package index and the documentation site in test/run.sh:
+//
+//     site <dir>     prints its port on one line, then answers until it is ended
+//
+// GET /x/y is answered with the file <dir>/x/y; with <dir>/x/y.json; or, with the status 404, 409, 429 or 500, by <dir>/x/y.<status>.
+// Anything else is 404 {"error":"not found"}. The query is left out of the name; each target is added to <dir>/requests.
+from "std" import String, Vec, println, format, fsReadAllString, fsWrite, files
+from "std/os/args" import fromArgv
+from "github.com/hasirciogluhq/xl-fiber/runtime" import FiberContext
+from "github.com/hasirciogluhq/xl-fiber/net" import TcpListener, listenTcp
+
+fn answered(status: u32, body: *String) -> String {
+    local out = format("HTTP/1.1 {} Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, body.length() as u64)
+    out.append(body)
+    return out
+}
+
+fn answerTo(dir: *String, target: *String) -> String {
+    local query = target.find("?")
+    local path = format("{}{}", dir, &(query < 0 ? target.clone() : target.slice(0, query as usize)))
+    for end in ["", ".json"] {
+        local file = format("{}{}", &path, *end)
+        if files.exists(&file) && !files.isDir(&file) { return answered(200, &fsReadAllString(file.cstr())) }
+    }
+    for status in [404 as u32, 409, 429, 500] {
+        local file = format("{}.{}", &path, *status)
+        if files.exists(&file) { return answered(*status, &fsReadAllString(file.cstr())) }
+    }
+    return answered(404, &String("{\"error\":\"not found\"}"))
+}
+
+/// The target of the request on `s`, with its whole head read.
+fn hear<S>(s: *S) -> String {
+    local target = String()
+    while true {
+        local line = s.readLine(65536)
+        if line.isErr() { break }
+        local got = line.unwrap()
+        if got.isNone() { break }
+        local text = got.unwrap()
+        if text.length() == 0 { break }
+        if target.length() == 0 {
+            local words = text.split(" ")
+            if words.length() > 1 { target = words.get(1).clone() }
+        }
+    }
+    return target
+}
+
+fn serve(listener: *TcpListener, dir: *String) {
+    local asked = String()
+    local record = format("{}/requests", dir)
+    while true {
+        local got = listener.accept()
+        if got.isErr() { return }
+        local s = got.unwrap()
+        local target = hear(&s)
+        asked.append(&target)
+        asked.push(b'\n')
+        fsWrite(record.cstr(), &asked)
+        s.write(&answerTo(dir, &target))
+    }
+}
+
+@entry fn main(argc: i32, argv: **u8) -> i32 {
+    local dir = fromArgv(argc, argv).get(1).clone()
+    local ctx = FiberContext()
+    local ip = String("127.0.0.1")
+    local listener = listenTcp(&ctx, ip, 0).unwrap()
+    println(listener.port() as u32)
+    ctx.spawn(|| { serve(&listener, &dir) })
+    ctx.run()
+    return 0
+}

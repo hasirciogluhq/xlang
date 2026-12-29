@@ -1,4 +1,8 @@
 # The packages of the `xl` tool itself. Exact tags: xlang.lock pins their commits. Build with scripts/build.sh.
+[package]
+name = "xl"
+root = "src"
+
 [dependencies]
 "github.com/hasirciogluhq/xl-archive" = "v0.1.1"
 "github.com/hasirciogluhq/xl-fiber" = "v0.8.1"
