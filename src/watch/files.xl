@@ -41,8 +41,9 @@ export class Watched {
         for r in roots { self.enter(r) }
         local differs = self.changed.length() > 0 || self.now.length() != self.seen.length()
         self.seen.clear()
-        for i in 0..self.now.cap {
-            if self.now.live[i] != 0 { self.seen.put(self.now.keyAt(i).clone(), *self.now.valueAt(i)) }
+        for entry in self.now {
+            local (path, stamp) = entry
+            self.seen.put(path.clone(), *stamp)
         }
         return differs
     }
