@@ -68,8 +68,7 @@ A server and a client for typed calls between programs, on `xl-fiber` and `xl-xl
 | Command | What it does | Compare | Where | Depends on | State |
 | --- | --- | --- | --- | --- | --- |
 | Workspaces | several packages in one repository, built and tested together | cargo workspaces | xl | nothing | planned |
-| `xl search` | finds packages | crates.io, pkg.go.dev | xl | an index of the packages | planned |
-| `xl audit` | reports dependencies with known vulnerabilities | `cargo audit`, `govulncheck` | xl | a list of advisories | planned |
+| `xl audit` | checks every package of `xlang.lock` for known vulnerabilities, also those installed before one was found; an install already warns | `cargo audit`, `govulncheck` | xl | nothing: the package index knows them | ready |
 | `xl fuzz` | looks for failures with generated input | `go test -fuzz` | xl, xl-std | nothing | planned |
 | `xl verify` | proves the contracts of a program through `xlc --verify`; none of cargo, go, zig and bun has it built in | | xl | nothing | planned |
 

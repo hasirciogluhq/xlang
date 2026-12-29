@@ -78,14 +78,20 @@ xl watch                              # run again whenever a source changes; als
 xl task serve                         # a command of the [scripts] table of xlang.toml
 xl env app.xl                         # the compiler, stdlib, package roots and cache directories a build uses
 xl clean                              # delete the build cache of the project; --global: the one all projects share
+xl search http server                 # find packages in the package index; --keyword, --sort, --limit, --json
+xl pkg info github.com/user/repo      # its versions, dependencies, license and known vulnerabilities
 xl pkg install github.com/user/repo   # add a package; also add, update, remove, list, tree, outdated, clean
 xl install github.com/user/tool       # build a program from git and install it for the user
+xl docs class drop                    # search the documentation; --page /language/classes/ prints a page
+xl mcp                                # the documentation and the packages for AI agents: claude mcp add xlang -- xl mcp
 xl lc update                          # the newest compiler
 xl std update                         # the newest stdlib
 xl self-update                        # the newest xl
 ```
 
 `build`, `run` and `test` compile only what changed, with a compiler newer than 1.0.0-rc.22: the stdlib and the packages are compiled once for all projects, the modules of a project are kept in its `.xlang/build`. Packages given by a `path` count as modules of the project. Builds with `-O2` or `-O3` and with `--no-cache` compile everything.
+
+Packages are git repositories; the [package index](https://xl-packages.hasircioglu.workers.dev) lists them and stores no code. A package can be named by its repository or by its short name in the index; `xlang.toml` and `xlang.lock` always hold the repository. When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A repository installs without the index too: `XL_REGISTRY=off` asks it nothing, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
 
 The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/compiler/cli/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 
