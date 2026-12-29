@@ -14,9 +14,9 @@
 //
 // `$XLANG_MIRROR` replaces both with the files of `<mirror>/sysroot/`, by the last part of their URL. The mirror's `checksums.txt`
 // then holds the hashes of the NuGet packages.
-from "std" import String, Vec, Option, Result, JsonSpan, jsonMembers, jsonPointerGet, jsonText, jsonValid
-from "std" import split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, println
+from "std" import String, Vec, Option, Result, split, splitAsciiWhitespace, format, fsReadAllString, fsWrite, files, println
 from "github.com/hasirciogluhq/xl-archive" import ZipReader, MemorySource
+from "../core/json" import Json, parseJson
 from "../core/problem" import Problem, Done, done, fail
 from "../core/host" import variable, join, joinS, parent
 from "../core/release" import sha256Hex, verifiedBytes
@@ -167,20 +167,12 @@ export fn installWdk(arch: *String, dest: *String) -> Done {
     return unpackLibraries(&data, &id, &inner, &to)
 }
 
-/// The text of the member `pointer` of the JSON value `t[v.at..v.end)`; empty when it has none.
-fn textAt(t: *String, v: *JsonSpan, pointer: str) -> String {
-    local value = t.slice(v.at, v.end - v.at)
-    local p = String(pointer)
-    local at = jsonPointerGet(&value, &p)
-    return jsonText(&value, at.at, at.end)
-}
-
-/// The elements of the array `pointer` of the document `t`.
-fn elements(t: *String, pointer: str) -> Vec<JsonSpan> {
-    local p = String(pointer)
-    local at = jsonPointerGet(t, &p)
-    if at.end == at.at || t.at(at.at) != b'[' { return Vec<JsonSpan>() }
-    return jsonMembers(t, at.at)
+/// The elements of the array `name` in the JSON object `text`, which they borrow; none when it is no such object.
+fn elements(text: *String, name: str) -> Vec<Json> {
+    switch parseJson(text) {
+        case Option.Some(v) { return v.get(name).items() }
+        case Option.None { return Vec<Json>() }
+    }
 }
 
 /// The package manifest of the newest Visual Studio 2022.
@@ -188,12 +180,12 @@ fn fetchManifest() -> Result<String, Problem> {
     local url = String(VS_CHANNEL)
     println("downloading the Visual Studio package list")
     local channel = download(&url)?
-    for item in elements(&channel, "/channelItems") {
-        if !textAt(&channel, item, "/type").equals("Manifest") { continue }
-        local at = textAt(&channel, item, "/payloads/0/url")
+    for item in elements(&channel, "channelItems") {
+        if !item.get("type").string().equals("Manifest") { continue }
+        local at = item.get("payloads").first().get("url").string()
         if at.length() == 0 { continue }
         local manifest = download(&at)?
-        if jsonValid(&manifest) { return Result.Ok(manifest) }
+        if parseJson(&manifest).isSome() { return Result.Ok(manifest) }
         break
     }
     return fail<String>("E0793", String("the Visual Studio channel has no package list"), String("report it: Microsoft changed the channel"))
@@ -228,7 +220,7 @@ fn older(a: *Vec<u64>, b: *Vec<u64>) -> bool {
 /// adds oldnames.lib, which C objects ask for by default.
 export fn installCrt(arches: *Vec<String>, dest: *String) -> Done {
     local manifest = fetchManifest()?
-    local packages = elements(&manifest, "/packages")
+    local packages = elements(&manifest, "packages")
     for arch in arches {
         for flavor in ["desktop", "store"] {
             local tail = format(".crt.{}.{}.base", arch, *flavor)
@@ -236,12 +228,13 @@ export fn installCrt(arches: *Vec<String>, dest: *String) -> Done {
             local url = String()
             local hash = String()
             for p in packages {
-                local id = textAt(&manifest, p, "/id").toLowerAscii()
+                local id = p.get("id").string().toLowerAscii()
                 local version = crtVersion(&id, &tail)
                 if version.isEmpty() || !older(&best, &version) { continue }
                 best = version
-                url = textAt(&manifest, p, "/payloads/0/url")
-                hash = textAt(&manifest, p, "/payloads/0/sha256")
+                local payload = p.get("payloads").first()
+                url = payload.get("url").string()
+                hash = payload.get("sha256").string()
             }
             if url.length() == 0 {
                 return fail<bool>("E0793", format("Visual Studio lists no C runtime for {}", arch), String("leave it out with `--parts sdk,wdk`"))

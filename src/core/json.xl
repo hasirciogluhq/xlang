@@ -1,0 +1,131 @@
+// Reading JSON that somebody else wrote: a server, a client, a file. `parseJson` checks the whole text once; after that every value
+// is a place in it, and a member that is missing or of another type reads as absent, empty or 0. Nothing here can fail.
+from "std" import String, Vec, Option, JsonSpan, jsonMembers, jsonText, jsonValid, jsonValueAt, utf8Valid
+from "std/testing" import assert
+
+/// A value of a parsed text, which it borrows. `end == at` is an absent one.
+export struct Json {
+    text: *String
+    at: usize
+    end: usize
+}
+
+/// The value `text` holds, or None when it is no JSON in UTF-8 (RFC 8259, https://www.rfc-editor.org/rfc/rfc8259). `text` must stay
+/// as it is while the value or a part of it is in use.
+export fn parseJson(text: *String) -> Option<Json> {
+    if !utf8Valid(text) || !jsonValid(text) { return Option.None }
+    local whole = jsonValueAt(text, 0)
+    return Option.Some(Json { text: text, at: whole.at, end: whole.end })
+}
+
+impl Json {
+    fn starts(self, with: u8) -> bool { return self.end > self.at && self.text.at(self.at) == with }
+
+    fn exists(self) -> bool { return self.end > self.at }
+    fn isObject(self) -> bool { return self.starts(b'{') }
+    fn isArray(self) -> bool { return self.starts(b'[') }
+    fn isString(self) -> bool { return self.starts(b'"') }
+    fn isTrue(self) -> bool { return self.starts(b't') }
+
+    /// A number that is written as a whole one, with an optional minus.
+    fn isInteger(self) -> bool {
+        local first = self.starts(b'-') ? self.at + 1 : self.at
+        if first >= self.end { return false }
+        for i in first..self.end {
+            local c = self.text.at(i)
+            if c < b'0' || c > b'9' { return false }
+        }
+        return true
+    }
+
+    fn members(self) -> Vec<JsonSpan> {
+        return self.isObject() || self.isArray() ? jsonMembers(self.text, self.at) : Vec<JsonSpan>()
+    }
+
+    /// The names of an object's members.
+    fn names(self) -> Vec<String> {
+        local out = Vec<String>()
+        if self.isObject() { for m in self.members() { out.push(jsonText(self.text, m.keyAt, m.keyEnd)) } }
+        return out
+    }
+
+    /// The member `name` of an object.
+    fn get(self, name: str) -> Json {
+        if self.isObject() {
+            for m in self.members() {
+                if jsonText(self.text, m.keyAt, m.keyEnd).equals(name) { return Json { text: self.text, at: m.at, end: m.end } }
+            }
+        }
+        return Json { text: self.text, at: 0, end: 0 }
+    }
+
+    /// The elements of an array.
+    fn items(self) -> Vec<Json> {
+        local out = Vec<Json>()
+        if self.isArray() { for m in self.members() { out.push(Json { text: self.text, at: m.at, end: m.end }) } }
+        return out
+    }
+
+    /// The first element of an array.
+    fn first(self) -> Json {
+        local all = self.items()
+        return all.isEmpty() ? Json { text: self.text, at: 0, end: 0 } : *all.get(0)
+    }
+
+    /// The text of a string.
+    fn string(self) -> String { return jsonText(self.text, self.at, self.end) }
+
+    /// The strings of an array.
+    fn strings(self) -> Vec<String> {
+        local out = Vec<String>()
+        for item in self.items() { if item.isString() { out.push(item.string()) } }
+        return out
+    }
+
+    /// A whole number of at least 0; a larger one than 2^53, the last that every JSON reader keeps, counts as 0.
+    fn count(self) -> u64 {
+        if !self.isInteger() || self.starts(b'-') || self.end - self.at > 16 { return 0 }
+        local n: u64 = 0
+        for i in self.at..self.end { n = n * 10 + (self.text.at(i) - b'0') as u64 }
+        return n <= 9007199254740992 ? n : 0
+    }
+
+    /// The value as it is written.
+    fn raw(self) -> String { return self.text.slice(self.at, self.end - self.at) }
+}
+
+#if test
+define SAMPLE = " {\"name\": \"a\\u0022b\", \"n\": 42, \"on\": true, \"list\": [\"x\", 1, \"y\"], \"deep\": {\"n\": -3}} "
+
+@test fn aMemberIsReadByItsName() {
+    local text = String(SAMPLE)
+    local v = parseJson(&text).unwrap()
+    assert!(v.get("name").string().equals("a\"b"))
+    assert!(v.get("n").count() == 42)
+    assert!(v.get("on").isTrue())
+    assert!(v.get("list").strings().length() == 2 && v.get("list").first().string().equals("x"))
+    assert!(!v.get("n").first().exists())
+    assert!(v.get("deep").raw().equals("{\"n\": -3}"))
+    assert!(v.names().length() == 5)
+}
+
+@test fn whatIsMissingOrOfAnotherTypeIsEmpty() {
+    local text = String(SAMPLE)
+    local v = parseJson(&text).unwrap()
+    assert!(!v.get("none").exists() && v.get("none").string().length() == 0 && v.get("none").get("deeper").count() == 0)
+    assert!(v.get("n").string().length() == 0 && v.get("n").items().isEmpty() && v.get("name").count() == 0)
+    assert!(v.get("deep").get("n").count() == 0 && v.get("deep").get("n").isInteger())
+}
+
+@test fn aHugeNumberCountsAsZero() {
+    local text = String("[99999999999999999999999, 9007199254740993, 1.5, 9007199254740992]")
+    local all = parseJson(&text).unwrap().items()
+    assert!(all.get(0).count() == 0 && all.get(1).count() == 0 && all.get(2).count() == 0 && all.get(3).count() == 9007199254740992)
+}
+
+@test fn whatIsNoJsonIsRefused() {
+    for bad in ["", "{", "{\"a\":}", "[1] 2", "<html>", "\"a\nb\"", "\"\xff\""] { assert!(parseJson(&String(*bad)).isNone()) }
+    local deep = String("[").repeat(100000)
+    assert!(parseJson(&deep).isNone())
+}
+#endif

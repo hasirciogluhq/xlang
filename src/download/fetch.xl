@@ -26,6 +26,17 @@ export fn limits() -> Limits {
     return Limits { connectMs: 30000, idleMs: 120000, totalMs: 3600000, attempts: 3, redirects: 10 }
 }
 
+/// The limits of a question somebody waits for: a server that is away must not hold them up.
+export fn quickLimits() -> Limits {
+    return Limits { connectMs: 5000, idleMs: 10000, totalMs: 20000, attempts: 2, redirects: 5 }
+}
+
+/// What a server said, whether it was a success or not.
+export class Answer {
+    status: u16
+    body: String
+}
+
 /// Where the bytes of a body go: into `text`, or into the file `path`, which is hashed on the way.
 class Sink {
     path: String            // empty: memory
@@ -33,11 +44,15 @@ class Sink {
     hash: Sha256
     size: u64
     max: u64
+    anyStatus: bool         // the body of a failure is wanted too
+    status: u16
 
     fn init(self, path: *String, max: u64) {
         self.path = path.clone()
         self.text = String()
         self.max = max
+        self.anyStatus = false
+        self.status = 0
     }
 
     /// Forgets what an attempt that failed had brought.
@@ -104,7 +119,8 @@ fn exchange(ctx: *FiberContext, url: *Url, within: *Limits, sink: *Sink) -> Resu
         local location = response.headers.get("Location")
         if location.isSome() { return Result.Ok(location.unwrap()) }
     }
-    if !response.ok() { return Result.Err(DownloadError.Status(response.status)) }
+    if !response.ok() && !sink.anyStatus { return Result.Err(DownloadError.Status(response.status)) }
+    sink.status = response.status
     local piece = String()
     while true {
         piece.clear()
@@ -180,6 +196,26 @@ export fn fetchText(address: *String, max: u64) -> Result<String, DownloadError>
     ctx.spawn(|| { result = textIn(&ctx, address, max, &within) })
     ctx.run()
     return result
+}
+
+/// What the server at `address` says, a failure included, within the quick limits; for a caller that is no fiber.
+export fn fetchAnswer(address: *String, max: u64) -> Result<Answer, DownloadError> {
+    local ctx = FiberContext()
+    local within = quickLimits()
+    local none = String()
+    local sink = Sink(&none, max)
+    sink.anyStatus = true
+    local result: Result<bool, DownloadError> = Result.Err(DownloadError.Io)
+    ctx.spawn(|| { result = transfer(&ctx, address, &within, &sink) })
+    ctx.run()
+    switch result {
+        case Result.Err(e) { return Result.Err(e) }
+        case Result.Ok(_) { }
+    }
+    local answer = Answer()
+    answer.status = sink.status
+    answer.body = sink.text.clone()
+    return Result.Ok(answer)
 }
 
 /// `fileIn` with a context of its own.

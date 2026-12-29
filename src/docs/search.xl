@@ -1,0 +1,261 @@
+// Searching the documentation: the index of the site read into pages and sections, and the sections that fit some words, best first.
+//
+// The index is one JSON object: {"version": 1, "pages": [{"url", "markdown", "locale", "tab", "title", "description",
+// "sections": [{"id", "heading", "text"}]}]}. `url` and `markdown` are addresses on the site; a section with an empty id is the part
+// above the first heading.
+//
+// A word fits where a word of the text starts with it, in any ASCII case. A section is found when every word fits its page's title,
+// its heading or its text; a word in a title counts most and in the text least, a whole word more than the start of one. Each page
+// is listed once, with its best section.
+from "std" import String, Vec, Option, isAlnum
+from "std/testing" import assert
+from "../core/json" import Json, parseJson
+from "../core/text" import oneLine
+
+define TITLE = 100
+define HEADING = 10
+define TEXT = 1
+define WHOLE = 2               // how much more a whole word counts
+define EXCERPT = 180           // bytes of text shown
+define BEFORE = 40             // of these, in front of the first word that fits
+
+export class Hit {
+    title: String
+    tab: String
+    heading: String
+    address: String           // of the page on the site: `/language/classes/`
+    anchor: String            // of the section, empty for the page's start
+    markdown: String          // the address of the page's Markdown
+    excerpt: String
+    english: bool
+    score: u32
+    order: usize              // its place in the index, which settles equal scores
+}
+
+/// Letters, digits, `_` and everything outside ASCII make words.
+fn inWord(c: u8) -> bool { return isAlnum(c) || c == b'_' || c >= 0x80 }
+
+/// The words of `text` in small letters.
+export fn wordsOf(text: *String) -> Vec<String> {
+    local out = Vec<String>()
+    local word = String()
+    for c in text.toLowerAscii().asStr() {
+        if inWord(c) {
+            word.push(c)
+            continue
+        }
+        if word.length() > 0 { out.push(word.clone()) }
+        word.clear()
+    }
+    if word.length() > 0 { out.push(word) }
+    return out
+}
+
+@test fn wordsAreSplitAtEverythingElse() {
+    local all = wordsOf(&String("  --emit=OBJ, `fn(c)` x_1 g\xc3\xbcn"))
+    local want = ["emit", "obj", "fn", "c", "x_1", "g\xc3\xbcn"]
+    assert!(all.length() == want.len)
+    for w, i in want { assert!(all.get(i).equals(*w)) }
+    assert!(wordsOf(&String(" -- ")).isEmpty())
+}
+
+/// Where a word of `text`, which is in small letters, starts with `word`, and whether it is the whole one. A whole word further on
+/// wins over the start of another.
+fn placeOf(text: *String, word: *String) -> (Option<usize>, bool) {
+    local first: Option<usize> = Option.None
+    if text.length() < word.length() { return (first, false) }
+    for i in 0..=text.length() - word.length() {
+        if text.at(i) != word.at(0) || (i > 0 && inWord(text.at(i - 1))) { continue }
+        local n: usize = 1
+        while n < word.length() && text.at(i + n) == word.at(n) { n++ }
+        if n < word.length() { continue }
+        if i + n == text.length() || !inWord(text.at(i + n)) { return (Option.Some(i), true) }
+        if first.isNone() { first = Option.Some(i) }
+    }
+    return (first, false)
+}
+
+@test fn aWordFitsTheStartOfAWord() {
+    local text = String("overloads and load")
+    local (load, isWhole) = placeOf(&text, &String("load"))
+    assert!(load.unwrap() == 14 && isWhole)
+    local (over, isAll) = placeOf(&text, &String("over"))
+    assert!(over.unwrap() == 0 && !isAll)
+    local (none, no) = placeOf(&text, &String("loads"))
+    assert!(none.isNone() && !no)
+}
+
+fn worth(text: *String, word: *String, weight: u32) -> u32 {
+    local (at, isWhole) = placeOf(text, word)
+    return at.isNone() ? 0 : (isWhole ? weight * WHOLE : weight)
+}
+
+/// The part of `text` around byte `at` on one line, cut between words.
+fn excerptOf(text: *String, at: usize) -> String {
+    // Everything up to the space counts as one, so a cut never falls into a character of UTF-8.
+    local start = at > BEFORE ? at - BEFORE : 0
+    while start > 0 && start < at && text.at(start - 1) > b' ' { start++ }
+    local end = start + EXCERPT
+    if end >= text.length() {
+        end = text.length()
+    } else {
+        while end > at && text.at(end) > b' ' { end-- }
+    }
+    local out = String(start > 0 ? "... " : "")
+    // Line ends and indents of the text become one space.
+    local spaced = true
+    for c in oneLine(&text.slice(start, end - start)).asStr() {
+        if c != b' ' || !spaced { out.push(c) }
+        spaced = c == b' '
+    }
+    out = out.trimEnd()
+    if end < text.length() { out.append(" ...") }
+    return out
+}
+
+@test fn anExcerptShowsTheWordAndIsCutBetweenWords() {
+    assert!(excerptOf(&String("short\n  text"), 0).equals("short text"))
+    assert!(excerptOf(&String(), 0).length() == 0)
+    local long = String("word ").repeat(100)
+    long.append("needle ")
+    long.append(String("tail ").repeat(100))
+    local cut = excerptOf(&long, 500)
+    assert!(cut.startsWith("... word") && cut.contains("needle") && cut.endsWith("tail ...") && cut.length() < EXCERPT + 10)
+}
+
+/// The pages and sections of the index `text`; None when it is no index this xl can read.
+export fn readIndex(text: *String) -> Option<Json> {
+    switch parseJson(text) {
+        case Option.Some(v) { if v.get("version").count() == 1 && v.get("pages").isArray() { return Option.Some(v.get("pages")) } }
+        case Option.None { }
+    }
+    return Option.None
+}
+
+/// The hit of the section `s` of a page for all of `words`; None when one of them fits nowhere.
+fn fits(page: *Hit, about: *String, s: Json, words: *Vec<String>) -> Option<Hit> {
+    local title = page.title.toLowerAscii()
+    local heading = s.get("heading").string()
+    local text = s.get("text").string()
+    local (smallHeading, smallText) = (heading.toLowerAscii(), text.toLowerAscii())
+    local score: u32 = 0
+    local place: usize = 0
+    local placed = false
+    for w in words {
+        local (at, isWhole) = placeOf(&smallText, w)
+        local own = worth(&title, w, TITLE) + worth(&smallHeading, w, HEADING) + (at.isNone() ? 0 : (isWhole ? TEXT * WHOLE : TEXT))
+        if own == 0 { own = worth(about, w, TEXT) }
+        if own == 0 { return Option.None }
+        score += own
+        if !placed && at.isSome() {
+            place = at.unwrap()
+            placed = true
+        }
+    }
+    local hit = Hit()
+    hit.title = page.title.clone()
+    hit.tab = page.tab.clone()
+    hit.address = page.address.clone()
+    hit.markdown = page.markdown.clone()
+    hit.english = page.english
+    hit.heading = oneLine(&heading)
+    hit.anchor = oneLine(&s.get("id").string())
+    hit.excerpt = excerptOf(&text, place)
+    hit.score = score
+    return Option.Some(hit)
+}
+
+/// A page of the index, as the part that all hits of it share.
+export fn pageOf(p: *Json) -> Hit {
+    local page = Hit()
+    page.title = oneLine(&p.get("title").string())
+    page.tab = oneLine(&p.get("tab").string())
+    page.address = oneLine(&p.get("url").string())
+    page.markdown = oneLine(&p.get("markdown").string())
+    page.english = p.get("locale").string().equals("en")
+    page.score = 0
+    page.order = 0
+    return page
+}
+
+/// The pages that fit all of `words`, best first. Pages in other languages count only when no English one fits.
+export fn find(pages: Json, words: *Vec<String>) -> Vec<Hit> {
+    local found = Vec<Hit>()
+    local english = false
+    for p, i in pages.items() {
+        local page = pageOf(p)
+        local about = p.get("description").string().toLowerAscii()
+        local best: Option<Hit> = Option.None
+        local most: u32 = 0
+        for s in p.get("sections").items() {
+            switch fits(&page, &about, *s, words) {
+                case Option.Some(hit) {
+                    if hit.score > most {
+                        most = hit.score
+                        best = Option.Some(hit)
+                    }
+                }
+                case Option.None { }
+            }
+        }
+        switch best {
+            case Option.Some(hit) {
+                hit.order = i
+                if hit.english { english = true }
+                found.push(hit)
+            }
+            case Option.None { }
+        }
+    }
+    if english { found.retain(|h: *Hit| h.english) }
+    found.sortBy(fn(a: *Hit, b: *Hit) -> i32 {
+        if a.score != b.score { return a.score > b.score ? -1 : 1 }
+        return a.order < b.order ? -1 : 1
+    })
+    return found
+}
+
+#if test
+define SITE = """
+    {"version": 1, "pages": [
+    {"url": "/a/", "markdown": "/a.md", "locale": "en", "tab": "Language", "title": "Notes", "description": "", "sections": [
+        {"id": "", "heading": "", "text": "A drop runs once."}]},
+    {"url": "/b/", "markdown": "/b.md", "locale": "en", "tab": "Language", "title": "Classes", "description": "resources", "sections": [
+        {"id": "", "heading": "", "text": "About classes."}, {"id": "drop", "heading": "Drop", "text": "It releases a resource."}]},
+    {"url": "/c/", "markdown": "/c.md", "locale": "en", "tab": "Language", "title": "Drop and move", "description": "", "sections": [
+        {"id": "", "heading": "", "text": "Values move."}]},
+    {"url": "/tr/", "markdown": "/tr.md", "locale": "tr", "tab": "Dil", "title": "Drop", "description": "", "sections": [
+        {"id": "", "heading": "", "text": "Bir kez."}]}
+    ]}
+    """
+
+/// The addresses found for `query`, joined.
+fn found(query: str) -> String {
+    local text = String(SITE)
+    local out = String()
+    for h in find(readIndex(&text).unwrap(), &wordsOf(&String(query))) {
+        out.append(&h.address)
+        if h.anchor.length() > 0 {
+            out.push(b'#')
+            out.append(&h.anchor)
+        }
+        out.push(b' ')
+    }
+    return out
+}
+
+@test fn aTitleCountsMoreThanAHeadingAndAHeadingMoreThanText() { assert!(found("drop").equals("/c/ /b/#drop /a/ ")) }
+@test fn everyWordMustFit() {
+    assert!(found("drop classes").equals("/b/#drop "))
+    assert!(found("drop resources").equals("/b/#drop "))
+    assert!(found("drop nowhere").length() == 0)
+}
+@test fn theStartOfAWordFitsInAnyCase() { assert!(found("CLAS releas").equals("/b/#drop ")) }
+@test fn anotherLanguageCountsWhenEnglishHasNothing() { assert!(found("kez").equals("/tr/ ")) }
+
+@test fn anIndexOfAnotherFormIsNotRead() {
+    for bad in ["", "{}", "{\"version\":2,\"pages\":[]}", "{\"version\":1,\"pages\":{}}", "[]"] { assert!(readIndex(&String(*bad)).isNone()) }
+    local odd = String("{\"version\":1,\"pages\":[5,{},{\"title\":7,\"sections\":[null,{\"text\":\"word\"}]}]}")
+    assert!(find(readIndex(&odd).unwrap(), &wordsOf(&String("word"))).length() == 1)
+}
+#endif
