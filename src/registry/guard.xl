@@ -1,0 +1,118 @@
+// What the package index is asked while packages are added and installed: the repository behind a short name, the commit a version has,
+// and its known vulnerabilities. One guard serves one command.
+//
+// The index makes an install safer and is never needed for one: a repository path installs without it. When it cannot be asked, one
+// line says so and nothing more is asked in this run.
+from "std" import String, Vec, Option, Result, eprintln, print, format, files, stdin
+from "std/testing" import assert
+from "../core/problem" import Problem, Done, done, fail
+from "index" import Registry, IndexError, Named, Handover, Risk, indexProblem
+
+/// What the index said about a version in this run.
+class Known {
+    package: String
+    version: String
+    commit: String
+}
+
+export class Guard {
+    registry: Registry
+    yes: bool                  // `--yes`: do not ask the person
+    away: bool
+    known: Vec<Known>
+
+    fn init(self, yes: bool) {
+        self.registry = Registry()
+        self.yes = yes
+        self.away = self.registry.isOff()
+    }
+
+    /// What the short name `name` stands for (`Registry.named`). `adding` is set when its package is about to be used: then a name
+    /// that changed hands is confirmed first.
+    fn named(self, name: *String, version: *String, adding: bool) -> Result<Named, Problem> {
+        switch self.registry.named(name, version) {
+            case Result.Err(e) { return Result.Err(indexProblem(&e, &format("the name `{}`", name))) }
+            case Result.Ok(found) {
+                if adding {
+                    switch *&found.handover {
+                        case Option.Some(h) { confirmed(name, &h, self.yes)? }
+                        case Option.None { }
+                    }
+                    self.learn(&found.package, &found.version, &found.commit, &found.risks)
+                }
+                return Result.Ok(found)
+            }
+        }
+    }
+
+    /// The commit the index has for `version` of `package`, or an empty String when it does not know it or cannot be asked. The known
+    /// vulnerabilities of the version are printed, once.
+    fn commitOf(self, package: *String, version: *String) -> String {
+        for k in self.known { if k.package.equalsIgnoreCase(package.asStr()) && k.version.equals(version) { return k.commit.clone() } }
+        if self.away { return String() }
+        switch self.registry.package(package, version) {
+            case Result.Ok(p) {
+                self.learn(package, version, &p.commit, &p.risks)
+                return p.commit.clone()
+            }
+            case Result.Err(e) {
+                switch e {
+                    case IndexError.Unknown(_), IndexError.Refused(_) { }
+                    case IndexError.Away(why) { self.leave(&why) }
+                    case IndexError.Broken(why) { self.leave(&why) }
+                }
+            }
+        }
+        return String()
+    }
+
+    fn leave(self, why: *String) {
+        self.away = true
+        eprintln("note: the package index could not be asked ({}); commits and vulnerabilities are not checked", why)
+    }
+
+    fn learn(self, package: *String, version: *String, commit: *String, risks: *Vec<Risk>) {
+        local k = Known()
+        k.package = package.clone()
+        k.version = version.clone()
+        k.commit = commit.clone()
+        self.known.push(k)
+        for r in risks { eprintln("warning: {} {} has a known vulnerability: {}", package, version, &riskText(r)) }
+    }
+}
+
+/// `CVE-2026-1 (possible, in zlib): summary`.
+export fn riskText(r: *Risk) -> String {
+    local notes = String(r.confirmed ? "" : "possible")
+    if r.via.length() > 0 { notes.append(format("{}in {}", notes.length() > 0 ? ", " : "", &r.via)) }
+    return format("{}{}: {}", &r.id, &(notes.length() > 0 ? format(" ({})", &notes) : String()), &r.summary)
+}
+
+#if test
+@test fn aRiskSaysWhereItComesFrom() {
+    local r = Risk()
+    r.id = String("X-1")
+    r.summary = String("bad")
+    r.confirmed = true
+    assert!(riskText(&r).equals("X-1: bad"))
+    r.via = String("zlib")
+    assert!(riskText(&r).equals("X-1 (in zlib): bad"))
+    r.confirmed = false
+    assert!(riskText(&r).equals("X-1 (possible, in zlib): bad"))
+}
+#endif
+
+/// Goes on when the person agrees that `name` stands for another package now, or said so with `--yes`; E0746 otherwise.
+fn confirmed(name: *String, h: *Handover, yes: bool) -> Done {
+    local moved = format("the name `{}` went from {} to {} within the last 30 days", name, &h.before, &h.now)
+    eprintln("warning: {}", &moved)
+    if yes { return done() }
+    if files.isTerminal(0) {
+        print("use {}? [y/N]: ", &h.now)
+        switch stdin().readLine() {
+            case Option.Some(answer) { if answer.equalsIgnoreCase("y") || answer.equalsIgnoreCase("yes") { return done() } }
+            case Option.None { }
+        }
+    }
+    return fail<bool>("E0746", moved, format("add `--yes` when you want {}, or name the repository you mean", &h.now))
+}

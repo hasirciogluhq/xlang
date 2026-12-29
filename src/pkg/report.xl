@@ -6,7 +6,7 @@ from "../core/tag" import Tag, pick
 from "../core/git" import remoteTags, names, remoteBranch
 from "../core/host" import join
 from "manifest" import Manifest, Dep, load
-from "lock" import Lock, Locked
+from "lock" import Lock, Locked, shortCommit
 from "resolve" import relative
 from "store" import packageDir, isStored
 
@@ -80,8 +80,6 @@ class Row {
     newest: String
 }
 
-fn short(commit: *String) -> String { return commit.slice(0, commit.length() < 12 ? commit.length() : 12) }
-
 /// The newer reference of the dependency `d`, locked as `e` (nil when it is not), or an empty String: the newest stable release for a
 /// `version`, the head for a `branch`. A `tag` and a `rev` are pinned by what is written.
 fn newer(d: *Dep, e: *Locked, base: *String) -> Result<String, Problem> {
@@ -90,7 +88,7 @@ fn newer(d: *Dep, e: *Locked, base: *String) -> Result<String, Problem> {
     local url = relative(base, &written)
     if d.kind.equals("branch") {
         local head = remoteBranch(&url, &d.ref)?
-        return Result.Ok(e != nil && head.equals(&e.commit) ? none : short(&head))
+        return Result.Ok(e != nil && head.equals(&e.commit) ? none : shortCommit(&head))
     }
     if !d.kind.equals("version") { return Result.Ok(none) }
     local remote = remoteTags(&url)?
@@ -124,7 +122,7 @@ export fn outdated(m: *Manifest, lock: *Lock) -> Done {
         if found.length() == 0 { continue }
         local r = Row()
         r.name = d.name.clone()
-        r.current = e == nil ? String("-") : (d.kind.equals("branch") ? short(&e.commit) : e.ref.clone())
+        r.current = e == nil ? String("-") : (d.kind.equals("branch") ? shortCommit(&e.commit) : e.ref.clone())
         r.newest = found
         rows.push(r)
     }

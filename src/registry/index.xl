@@ -1,0 +1,148 @@
+// The package index: the one entry to its API. It lists packages, knows the commit and the known vulnerabilities of each version, and
+// says which repository a short name stands for. It never serves code: that comes from the repository with git.
+//
+// `$XL_REGISTRY` names another index by its address, or is `off`: then nothing is ever asked, as for a machine or a project whose
+// repository names must not leave it.
+from "std" import String, Option, Result, format
+from "std/testing" import assert
+from "../core/host" import variable
+from "../core/problem" import Problem
+from "../core/text" import percentEncoded
+from "../download/fetch" import fetchAnswer
+from "../download/rules" import errorText
+from "answer" import IndexError, Found, Package, Named, readError, readFound, readPackage, readNamed
+
+export { IndexError, Risk, Need, Release, Package, Handover, Named, Card, Found } from "answer"
+
+define ADDRESS = "https://xl-packages.hasircioglu.workers.dev"
+define MAX_ANSWER = 8388608          // 8 MiB: the largest answer read
+define OFF = "off"
+
+/// The sizes a page of a search can have.
+const PAGES: [usize; 4] = [10, 20, 50, 100]
+export define MOST_FOUND = 100
+
+/// What to search for; an empty field asks for nothing in particular.
+export class Query {
+    words: String
+    keyword: String
+    sort: String          // one of SORTS
+    limit: usize          // at most MOST_FOUND
+}
+
+export define SORTS = "relevance, dependents, updated, added or name"
+
+export fn isSort(s: *String) -> bool {
+    for known in ["relevance", "dependents", "updated", "added", "name"] { if s.equals(*known) { return true } }
+    return false
+}
+
+export class Registry {
+    base: String          // without a slash at its end; OFF for none
+
+    fn init(self) {
+        self.base = variable("XL_REGISTRY")
+        if self.base.length() == 0 { self.base = String(ADDRESS) }
+        while self.base.endsWith("/") { self.base = self.base.slice(0, self.base.length() - 1) }
+    }
+
+    fn isOff(self) -> bool { return self.base.equals(OFF) }
+
+    /// The packages that fit `q`, the best `q.limit` of them.
+    fn search(self, q: *Query) -> Result<Found, IndexError> {
+        local size = PAGES[PAGES.len - 1]
+        for s, i in PAGES { if PAGES[PAGES.len - 1 - i] >= q.limit { size = PAGES[PAGES.len - 1 - i] } }
+        local found = readFound(&self.get(&format("packages?q={}&keyword={}&sort={}&size={}",
+            &percentEncoded(&q.words, ""), &percentEncoded(&q.keyword, ""), &percentEncoded(&q.sort, ""), size))?)?
+        while found.packages.length() > q.limit { found.packages.pop() }
+        return Result.Ok(found)
+    }
+
+    /// The package at the repository path `id`, at `version` or, when that is empty, at its newest.
+    fn package(self, id: *String, version: *String) -> Result<Package, IndexError> {
+        local got = readPackage(&self.get(&format("packages/{}", &versioned(&percentEncoded(id, "/"), version)))?)?
+        // Hosts take a path in any case, and the index answers with the one it knows.
+        if !got.id.equalsIgnoreCase(id.asStr()) { return Result.Err(IndexError.Broken(String("another package than the one asked for"))) }
+        if version.length() > 0 && !got.version.equals(version) { return Result.Err(IndexError.Broken(String("another version than the one asked for"))) }
+        return Result.Ok(got)
+    }
+
+    /// What the short name `name` stands for, at `version` or, when that is empty, at the newest version its owner published.
+    fn named(self, name: *String, version: *String) -> Result<Named, IndexError> {
+        local got = readNamed(&self.get(&format("names/{}", &versioned(&percentEncoded(name, ""), version)))?)?
+        if version.length() > 0 && !got.version.equals(version) { return Result.Err(IndexError.Broken(String("another version than the one asked for"))) }
+        return Result.Ok(got)
+    }
+
+    /// The body of a success at `path` of the API.
+    fn get(self, path: *String) -> Result<String, IndexError> {
+        if self.isOff() { return Result.Err(IndexError.Away(String("XL_REGISTRY is off"))) }
+        local address = format("{}/api/v1/{}", &self.base, path)
+        switch fetchAnswer(&address, MAX_ANSWER) {
+            case Result.Err(e) { return Result.Err(IndexError.Away(errorText(&e))) }
+            case Result.Ok(answer) { return judged(answer.status, &answer.body) }
+        }
+    }
+}
+
+fn versioned(name: *String, version: *String) -> String {
+    return version.length() == 0 ? name.clone() : format("{}@{}", name, &percentEncoded(version, "+"))
+}
+
+/// The body of an answer with the status 200, else what the status means.
+fn judged(status: u16, body: *String) -> Result<String, IndexError> {
+    if status == 200 { return Result.Ok(body.clone()) }
+    if status == 429 { return Result.Err(IndexError.Away(String("too many questions in a minute; try again in a minute"))) }
+    if status >= 500 { return Result.Err(IndexError.Away(format("HTTP {}", status as u32))) }
+    switch readError(body) {
+        case Option.Some(why) { return Result.Err(status == 404 ? IndexError.Unknown(why) : IndexError.Refused(why)) }
+        case Option.None { return Result.Err(IndexError.Broken(format("HTTP {} without a reason", status as u32))) }
+    }
+}
+
+/// The failure `e` of a command that needs the answer; `asked` is what it asked for.
+export fn indexProblem(e: *IndexError, asked: *String) -> Problem {
+    switch *e {
+        case IndexError.Away(why) {
+            return Problem("E0745", format("the package index could not be asked for {}: {}", asked, &why), String("check the network and $XL_REGISTRY; a full repository path (github.com/user/repo) needs no index"))
+        }
+        case IndexError.Unknown(why) {
+            return Problem("E0745", format("the package index does not know {}: {}", asked, &why), String("find packages with `xl search <words>`, or name the repository: github.com/user/repo"))
+        }
+        case IndexError.Refused(why) { return Problem("E0745", format("the package index refuses {}: {}", asked, &why), String()) }
+        case IndexError.Broken(what) {
+            return Problem("E0745", format("the package index gave no valid answer for {}: {}", asked, &what), String("check $XL_REGISTRY and any proxy; try again later"))
+        }
+    }
+}
+
+#if test
+/// The kind of the judgement on an answer.
+fn verdict(status: u16, body: str) -> str {
+    switch judged(status, &String(body)) {
+        case Result.Ok(_) { return "ok" }
+        case Result.Err(e) {
+            switch e {
+                case IndexError.Away(_) { return "away" }
+                case IndexError.Unknown(_) { return "unknown" }
+                case IndexError.Refused(_) { return "refused" }
+                case IndexError.Broken(_) { return "broken" }
+            }
+        }
+    }
+}
+
+@test fn aStatusIsJudgedWithItsWords() {
+    assert!(verdict(200, "") == "ok")
+    assert!(verdict(404, "{\"error\":\"not found\"}") == "unknown")
+    assert!(verdict(409, "{\"error\":\"on hold\"}") == "refused")
+    assert!(verdict(404, "<html>") == "broken" && verdict(302, "") == "broken")
+    assert!(verdict(429, "") == "away" && verdict(503, "{\"error\":\"x\"}") == "away")
+}
+
+@test fn aVersionGoesBehindTheName() {
+    assert!(versioned(&String("color"), &String()).equals("color"))
+    assert!(versioned(&String("color"), &String("v1.0.0")).equals("color@v1.0.0"))
+    assert!(versioned(&String("color"), &String("v1/../x")).equals("color@v1%2F..%2Fx"))
+}
+#endif

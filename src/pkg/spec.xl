@@ -1,0 +1,88 @@
+// What a person writes for a package on the command line: `github.com/user/repo` or a short name of the package index, `color`, each
+// with an optional `@ref`. The rest of xl, xlang.toml and xlang.lock know repository paths only.
+from "std" import String, Result, format, println
+from "std/testing" import assert
+from "../core/problem" import Problem, Done, done, fail
+from "../core/tag" import valid as validTag
+from "../registry/guard" import Guard
+from "manifest" import Dep, checkName, checkVersion, isCommit
+
+/// Whether `s` has the form of a short name: 2 to 40 small letters, digits and single hyphens, a letter first. A repository path never
+/// has it, because its host has a dot.
+export fn isShortName(s: *String) -> bool {
+    if s.length() < 2 || s.length() > 40 || s.at(0) < b'a' || s.at(0) > b'z' || s.endsWith("-") || s.contains("--") { return false }
+    for c in s.asStr() { if !((c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'-') { return false } }
+    return true
+}
+
+@test fn aShortNameHasOneForm() {
+    for good in ["color", "xl-color", "h2", "a1-b2-c3"] { assert!(isShortName(&String(*good))) }
+    for bad in ["", "a", "Color", "2d", "-a", "a-", "a--b", "a_b", "a.b", "github.com/a/b", "a b", "a@b", "../a"] { assert!(!isShortName(&String(*bad))) }
+    assert!(isShortName(&String(40 as usize, b'a')) && !isShortName(&String(41 as usize, b'a')))
+}
+
+/// `name@ref` as the name and the reference; the reference is empty without an `@`.
+export fn splitRef(spec: *String) -> (String, String) {
+    local at = spec.find("@")
+    if at < 0 { return (spec.clone(), String()) }
+    return (spec.slice(0, at as usize), spec.slice(at as usize + 1, spec.length() - at as usize - 1))
+}
+
+/// E0740 when `name` is neither a short name nor a repository path.
+fn checkEither(name: *String) -> Done {
+    if isShortName(name) || checkName(name).isOk() { return done() }
+    return fail<bool>("E0740", format("`{}` is neither a repository path nor a short name", name), String("write it as host.tld/user/repo, e.g. github.com/user/repo, or as a name of the package index, e.g. xl-http"))
+}
+
+/// The repository path `name` stands for: itself, or what the index has for a short name.
+export fn repositoryOf(name: *String, guard: *Guard) -> Result<String, Problem> {
+    checkEither(name)?
+    if !isShortName(name) { return Result.Ok(name.clone()) }
+    local found = guard.named(name, &String(), false)?
+    return Result.Ok(found.package.clone())
+}
+
+/// The entry `spec` asks for: a release tag or `latest` is a `version`, a full commit hash a `rev`. Without a reference that of a
+/// repository path stays empty, and that of a short name is the newest version its owner published. `tag` and `branch` entries are
+/// written into xlang.toml by hand.
+export fn entryOf(spec: *String, guard: *Guard) -> Result<Dep, Problem> {
+    local (name, ref) = splitRef(spec)
+    checkEither(&name)?
+    local d = Dep()
+    d.kind = String(isCommit(&ref) ? "rev" : "version")
+    // Any tag of the release format is accepted here, pre-release and test tags included.
+    if ref.length() > 0 && !ref.equals("latest") && !isCommit(&ref) { checkVersion(&name, &ref, false)? }
+    d.name = name.clone()
+    d.ref = ref.clone()
+    if isShortName(&name) {
+        local version = validTag(&ref) ? ref.clone() : String()
+        local found = guard.named(&name, &version, true)?
+        println("{} is {} {}", &name, &found.package, &(ref.length() == 0 ? found.version.clone() : ref.clone()))
+        d.name = found.package.clone()
+        if ref.length() == 0 { d.ref = found.version.clone() }
+    }
+    return Result.Ok(d)
+}
+
+#if test
+/// The entry of a repository path, or its error code.
+fn read(spec: str) -> String {
+    local guard = Guard(false)
+    switch entryOf(&String(spec), &guard) {
+        case Result.Ok(d) { return format("{} {} {}", &d.name, &d.kind, &d.ref) }
+        case Result.Err(p) { return p.code.clone() }
+    }
+}
+
+@test fn aRepositoryPathIsReadWithItsReference() {
+    assert!(read("github.com/a/b").equals("github.com/a/b version "))
+    assert!(read("github.com/a/b@v1.0.0-rc.1").equals("github.com/a/b version v1.0.0-rc.1"))
+    assert!(read("github.com/a/b@latest").equals("github.com/a/b version latest"))
+    assert!(read("github.com/a/b@0123456789abcdef0123456789abcdef01234567").equals("github.com/a/b rev 0123456789abcdef0123456789abcdef01234567"))
+}
+
+@test fn whatNamesNoPackageIsRefusedBeforeTheIndexIsAsked() {
+    assert!(read("not a repo").equals("E0740") && read("Color").equals("E0740") && read("").equals("E0740") && read("--yes").equals("E0740"))
+    assert!(read("github.com/a/b@main").equals("E0742") && read("color@main").equals("E0742"))
+}
+#endif

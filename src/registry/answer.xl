@@ -1,0 +1,296 @@
+// The answers of the package index as values (the API is described at https://xl-packages.hasircioglu.workers.dev/ai).
+//
+// The index is another program on the network, so nothing it says is taken as it is: a package has a repository path, a version is a
+// release tag, a commit is a full hash, and text for people is one line without control characters. An answer that breaks one of
+// these is refused as a whole.
+from "std" import String, Vec, Option, Result, format
+from "std/testing" import assert
+from "../core/json" import Json, parseJson
+from "../core/tag" import valid as validTag
+from "../core/text" import oneLine
+from "../pkg/manifest" import checkName, isCommit
+
+/// Why the index gave no answer that helps.
+export enum IndexError {
+    Away(String)          // it could not be reached, or is not able to answer now: the reason
+    Unknown(String)       // it does not have what was asked for: its words
+    Refused(String)       // it has it and does not give it: its words
+    Broken(String)        // what came is no answer of the index: what is wrong with it
+}
+
+/// A known vulnerability of a version.
+export class Risk {
+    id: String
+    via: String           // the dependency or the copied library it comes from; empty for the package itself
+    summary: String
+    confirmed: bool       // false: the version is affected, but its code could not be compared
+}
+
+export class Need {
+    name: String
+    ref: String           // `v1.2.0`, or `branch main`
+}
+
+/// A version in the list of a package.
+export class Release {
+    version: String
+    commit: String
+    risks: u64
+    moved: bool           // the tag names another commit since the index read it
+}
+
+/// A package at one version.
+export class Package {
+    id: String            // its repository path
+    description: String
+    license: String
+    latest: String
+    dependents: u64
+    names: Vec<String>    // its short names
+    keywords: Vec<String>
+    version: String
+    commit: String
+    library: bool
+    program: bool
+    scanned: bool         // whether vulnerabilities were looked for
+    risks: Vec<Risk>
+    needs: Vec<Need>
+    releases: Vec<Release>
+    raw: String           // the answer itself
+}
+
+/// A name that went from one package to another a short time ago.
+export class Handover {
+    before: String        // the package that had it, and the one that has it now
+    now: String
+}
+
+/// What a short name stands for.
+export class Named {
+    name: String
+    package: String
+    version: String
+    commit: String
+    risks: Vec<Risk>
+    handover: Option<Handover>
+    raw: String
+}
+
+/// A package in a list.
+export class Card {
+    id: String
+    description: String
+    license: String
+    latest: String
+    dependents: u64
+    raw: String
+}
+
+export class Found {
+    total: u64            // of the whole search
+    packages: Vec<Card>
+}
+
+fn broken<T>(what: str) -> Result<T, IndexError> { return Result.Err(IndexError.Broken(String(what))) }
+
+fn line(v: Json) -> String { return oneLine(&v.string()) }
+
+fn lines(v: Json) -> Vec<String> {
+    local out = Vec<String>()
+    for item in v.items() { if item.isString() { out.push(line(*item)) } }
+    return out
+}
+
+fn repository(v: Json) -> Result<String, IndexError> {
+    local id = v.string()
+    if !checkName(&id).isOk() || !oneLine(&id).equals(&id) { return broken<String>("a package without a repository path") }
+    return Result.Ok(id)
+}
+
+fn version(v: Json) -> Result<String, IndexError> {
+    local tag = v.string()
+    if !validTag(&tag) { return broken<String>("a version that is no release tag") }
+    return Result.Ok(tag)
+}
+
+fn commit(v: Json) -> Result<String, IndexError> {
+    local hash = v.string()
+    if !isCommit(&hash) { return broken<String>("a version without its commit") }
+    return Result.Ok(hash)
+}
+
+fn risksOf(v: Json) -> Vec<Risk> {
+    local out = Vec<Risk>()
+    for item in v.items() {
+        local r = Risk()
+        r.id = line(item.get("id"))
+        r.via = line(item.get("via"))
+        r.summary = line(item.get("summary"))
+        r.confirmed = item.get("verdict").string().equals("confirmed")
+        out.push(r)
+    }
+    return out
+}
+
+fn object(text: *String) -> Result<Json, IndexError> {
+    switch parseJson(text) {
+        case Option.Some(v) { if v.isObject() { return Result.Ok(v) } }
+        case Option.None { }
+    }
+    return broken<Json>("no JSON object")
+}
+
+/// `{"error": "..."}` of a failure; None for any other text.
+export fn readError(text: *String) -> Option<String> {
+    switch object(text) {
+        case Result.Ok(v) {
+            local why = line(v.get("error"))
+            if why.length() > 0 { return Option.Some(why) }
+        }
+        case Result.Err(_) { }
+    }
+    return Option.None
+}
+
+export fn readFound(text: *String) -> Result<Found, IndexError> {
+    local v = object(text)?
+    if !v.get("packages").isArray() { return broken<Found>("no list of packages") }
+    local out = Found()
+    out.total = v.get("total").count()
+    for item in v.get("packages").items() {
+        local c = Card()
+        c.id = repository(item.get("id"))?
+        c.latest = version(item.get("latest"))?
+        c.description = line(item.get("description"))
+        c.license = line(item.get("license"))
+        c.dependents = item.get("dependents").count()
+        c.raw = item.raw()
+        out.packages.push(c)
+    }
+    return Result.Ok(out)
+}
+
+export fn readPackage(text: *String) -> Result<Package, IndexError> {
+    local v = object(text)?
+    local current = v.get("current")
+    local p = Package()
+    p.id = repository(v.get("id"))?
+    p.version = version(current.get("version"))?
+    p.commit = commit(current.get("commit"))?
+    p.latest = version(v.get("latest"))?
+    p.description = line(current.get("description"))
+    p.license = line(current.get("license"))
+    p.dependents = v.get("dependents").count()
+    p.names = lines(v.get("shortNames"))
+    p.keywords = lines(v.get("keywords"))
+    p.library = current.get("library").isTrue()
+    p.program = current.get("program").isTrue()
+    p.scanned = current.get("scanned").isTrue()
+    p.risks = risksOf(current.get("risks"))
+    for item in v.get("dependencies").items() {
+        local n = Need()
+        n.name = line(item.get("name"))
+        local kind = line(item.get("kind"))
+        local ref = line(item.get("ref"))
+        n.ref = kind.equals("version") ? ref : format("{} {}", &kind, &ref)
+        p.needs.push(n)
+    }
+    for item in v.get("versions").items() {
+        local r = Release()
+        r.version = version(item.get("version"))?
+        r.commit = commit(item.get("commit"))?
+        r.risks = item.get("risks").count()
+        r.moved = item.get("moved").isTrue()
+        p.releases.push(r)
+    }
+    p.raw = v.raw()
+    return Result.Ok(p)
+}
+
+export fn readNamed(text: *String) -> Result<Named, IndexError> {
+    local v = object(text)?
+    local n = Named()
+    n.name = line(v.get("name"))
+    n.package = repository(v.get("package"))?
+    n.version = version(v.get("version"))?
+    n.commit = commit(v.get("commit"))?
+    n.risks = risksOf(v.get("risks"))
+    n.handover = Option.None
+    local moved = v.get("handover")
+    if moved.isObject() {
+        local h = Handover()
+        h.before = repository(moved.get("fromPackage"))?
+        h.now =repository(moved.get("toPackage"))?
+        n.handover = Option.Some(h)
+    }
+    n.raw = v.raw()
+    return Result.Ok(n)
+}
+
+#if test
+define HASH = "0123456789abcdef0123456789abcdef01234567"
+
+/// The sample with each `'` as a quote.
+fn quoted(text: str) -> String { return String(text).replaceAll("'", "\"").replaceAll("HASH", HASH) }
+
+fn sampleName() -> String {
+    return quoted("{'name':'color','package':'github.com/a/xl-color','version':'v1.0.0','commit':'HASH','risks':[{'id':'X-1','via':'','summary':'bad\\nline','verdict':'confirmed'}],'handover':{'name':'color','fromPackage':'github.com/b/color','toPackage':'github.com/a/xl-color','fromLogin':'b','toLogin':'a','at':1,'until':2}}")
+}
+
+fn samplePackage() -> String {
+    return quoted("{'id':'github.com/a/b','latest':'v1.1.0','dependents':3,'shortNames':['b'],'keywords':['k'],'current':{'version':'v1.0.0','commit':'HASH','description':'d','license':'MIT','library':true,'program':false,'scanned':true,'risks':[]},'versions':[{'version':'v1.1.0','commit':'HASH','risks':1,'moved':true},{'version':'v1.0.0','commit':'HASH','risks':0,'moved':false}],'dependencies':[{'name':'github.com/a/c','kind':'version','ref':'v0.1.0'},{'name':'github.com/a/d','kind':'branch','ref':'main'}]}")
+}
+
+/// Whether the index's words are refused as broken.
+fn isBroken<T>(r: *Result<T, IndexError>) -> bool {
+    switch *r {
+        case Result.Err(e) { switch *&e { case IndexError.Broken(_) { return true } default { return false } } }
+        case Result.Ok(_) { return false }
+    }
+}
+
+@test fn aNameIsReadWithItsHandover() {
+    local n = readNamed(&sampleName()).unwrap()
+    assert!(n.package.equals("github.com/a/xl-color") && n.version.equals("v1.0.0") && n.commit.equals(HASH))
+    assert!(n.risks.get(0).summary.equals("bad line") && n.risks.get(0).confirmed)
+    switch *&n.handover {
+        case Option.Some(h) { assert!(h.before.equals("github.com/b/color") && h.now.equals("github.com/a/xl-color")) }
+        case Option.None { assert!(false) }
+    }
+    local calm = readNamed(&quoted("{'name':'x','package':'github.com/a/x','version':'v1.0.0','commit':'HASH','risks':[],'handover':null}")).unwrap()
+    assert!(calm.handover.isNone())
+}
+
+@test fn aPackageIsRead() {
+    local p = readPackage(&samplePackage()).unwrap()
+    assert!(p.id.equals("github.com/a/b") && p.version.equals("v1.0.0") && p.latest.equals("v1.1.0") && p.dependents == 3)
+    assert!(p.library && !p.program && p.scanned && p.names.get(0).equals("b"))
+    assert!(p.releases.length() == 2 && p.releases.get(0).moved && p.releases.get(0).risks == 1)
+    assert!(p.needs.get(0).ref.equals("v0.1.0") && p.needs.get(1).ref.equals("branch main"))
+}
+
+@test fn aListIsRead() {
+    local found = readFound(&quoted("{'page':1,'total':7,'packages':[{'id':'github.com/a/b','latest':'v1.0.0','description':'d\\u001b[31m','dependents':2}]}")).unwrap()
+    assert!(found.total == 7 && found.packages.length() == 1 && found.packages.get(0).description.equals("d [31m"))
+    assert!(readFound(&quoted("{'total':0,'packages':[]}")).unwrap().packages.isEmpty())
+}
+
+@test fn aHostileAnswerIsRefused() {
+    for bad in ["", "null", "[]", "<html>", "{}", "{\"packages\":{}}", "{\"packages\":[1]}", "{\"packages\":[{\"id\":\"../../etc\",\"latest\":\"v1.0.0\"}]}",
+        "{\"packages\":[{\"id\":\"github.com/a/b\\n\",\"latest\":\"v1.0.0\"}]}", "{\"packages\":[{\"id\":\"github.com/a/b\",\"latest\":\"--upload-pack=x\"}]}"] {
+        assert!(isBroken(&readFound(&String(*bad))))
+    }
+    local name = sampleName()
+    assert!(isBroken(&readNamed(&name.replaceAll(HASH, "HEAD"))))
+    assert!(isBroken(&readNamed(&name.replaceAll("v1.0.0", "main"))))
+    assert!(isBroken(&readNamed(&name.replaceAll("github.com/b/color", "x"))))
+    local package = samplePackage()
+    assert!(isBroken(&readPackage(&package.replaceAll("v1.1.0", ""))))
+    assert!(isBroken(&readPackage(&package.replaceAll("current", "previous"))))
+}
+
+@test fn theWordsOfAFailureAreRead() {
+    assert!(readError(&quoted("{'error':'No package\\nhas it.'}")).unwrap().equals("No package has it."))
+    for other in ["", "<html>", "{\"error\":5}", "[]"] { assert!(readError(&String(*other)).isNone()) }
+}
+#endif
