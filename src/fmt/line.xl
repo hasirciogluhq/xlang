@@ -1,8 +1,8 @@
 // One source line as the formatter sees it: its code with the spacing normalized, its `//` comment verbatim, its brackets, and the
 // columns it had in the source.
 //
-// A line is scanned on its own because the language makes that safe: the only comment is the `//` line comment, and string and
-// character literals never span a line break (xlc lexer: strings.xl "may not span a line break").
+// A line is scanned on its own because the language makes that safe: the only comment is the `//` line comment, and the only literal
+// that spans line breaks is a text between two `"""`, whose lines are kept as they are.
 from "std" import String, endsWith, startsWith
 
 define TAB = 9
@@ -32,7 +32,41 @@ export fn columnAfter(text: str, start: i32, width: i32) -> i32 {
     return at
 }
 
+/// How many `#` stand before the quote that comes after `code` when it opens a raw literal (`r"`, `r#"`); -1 when it opens another.
+fn rawHashes(code: str) -> i32 {
+    local at = code.len
+    while at > 0 && code[at - 1] == b'#' { at-- }
+    return at > 0 && code[at - 1] == b'r' ? (code.len - at) as i32 : -1
+}
+
+/// Whether `count` `#` stand in `raw` from `at` on.
+fn hasHashes(raw: str, at: usize, count: i32) -> bool {
+    for i in 0..count as usize { if at + i >= raw.len || raw[at + i] != b'#' { return false } }
+    return true
+}
+
+fn isTripleQuote(raw: str, at: usize) -> bool {
+    return at + 2 < raw.len && raw[at] == b'"' && raw[at + 1] == b'"' && raw[at + 2] == b'"'
+}
+
+/// Whether the line `raw` ends a text that was opened with `hashes` times `#`.
+export fn endsText(raw: str, hashes: i32) -> bool {
+    local at: usize = 0
+    while at < raw.len && isSpace(raw[at]) { at++ }
+    return isTripleQuote(raw, at) && hasHashes(raw, at + 3, hashes)
+}
+
+/// What a line has to do with a text between two `"""`.
+export enum Role {
+    Code        // it is no part of one, or opens one at its end
+    Body        // a line of the text
+    End         // it starts with the closing `"""`
+}
+
 export class Line {
+    role: Role
+    margin: String        // the white space before the code of a line that ends a text: it says where the lines of the text start
+    opens: i32            // the `#` of the text that starts on the next line, -1 when none does
     code: String          // the code with its spacing normalized; empty on a blank or comment-only line
     comment: String       // the text after `//`, verbatim; empty when there is none
     hasComment: bool
@@ -45,7 +79,10 @@ export class Line {
     ///
     /// Spaces and tabs outside a literal collapse to one space. It is dropped after `(` and `[`, before `)`, `]`, `,` and `;`;
     /// it is added after `,` and `;`, before a `{` that follows code and before the `}` of a block with content.
-    fn init(self, raw: str, width: i32) {
+    fn init(self, raw: str, width: i32, role: Role) {
+        self.role = role
+        self.margin = String()
+        self.opens = -1
         self.code = String()
         self.comment = String()
         self.hasComment = false
@@ -57,16 +94,29 @@ export class Line {
         local space = false      // a space waits before the next code byte
         local quote: u8 = 0      // the quote that ends the literal the scan is in; 0 outside
         local escaped = false
+        local hashes: i32 = -1   // of the raw literal the scan is in, -1 in another
+        local rest = 0           // the quotes of a `"""` that are still to come
         // The CR of a CRLF file is not part of the line.
         local n = raw.len > 0 && raw[raw.len - 1] == b'\r' ? raw.len - 1 : raw.len
+        if role == Role.Body {
+            self.code.append(raw[..n])
+            return
+        }
         for i in 0..n {
             local c = raw[i]
             local at = column
             column = advance(column, c, width)
+            if rest > 0 {
+                self.code.push(c)
+                self.end = column
+                rest--
+                continue
+            }
             if quote != 0 {
                 self.code.push(c)
                 self.end = column
-                if escaped { escaped = false }
+                if hashes >= 0 { if c == quote && hasHashes(raw[..n], i + 1, hashes) { quote = 0 } }
+                else if escaped { escaped = false }
                 else if c == b'\\' { escaped = true }
                 else if c == quote { quote = 0 }
                 continue
@@ -75,7 +125,11 @@ export class Line {
                 space = self.code.length() > 0
                 continue
             }
-            if self.code.length() == 0 { self.indent = at }
+            local first = self.code.length() == 0
+            if first {
+                self.indent = at
+                if role == Role.End { self.margin.append(raw[..i]) }
+            }
             if c == b'/' && i + 1 < n && raw[i + 1] == b'/' {
                 self.hasComment = true
                 self.comment.append(raw[i + 2..n])
@@ -86,10 +140,17 @@ export class Line {
             if c == b';' && self.emptyPart() { space = isSpace(raw[i - 1]) }
             else if c == b')' || c == b']' || c == b',' || c == b';' { space = false }
             if self.spaceBefore(c, space) { self.code.push(b' ') }
+            if c == b'"' { hashes = rawHashes(self.code.asStr()) }
             self.code.push(c)
             self.end = column
             space = c == b',' || c == b';'
-            if c == b'"' || c == b'\'' { quote = c }
+            if isTripleQuote(raw[..n], i) {
+                rest = 2
+                if role != Role.End || !first { self.opens = hashes > 0 ? hashes : 0 }
+            } else if c == b'"' || c == b'\'' {
+                quote = c
+                if c == b'\'' { hashes = -1 }
+            }
             if opens(c) || closes(c) { self.brackets.push(c) }
         }
     }
@@ -109,7 +170,7 @@ export class Line {
     /// The last byte of the code, which is not empty.
     fn last(self) -> u8 { return self.code.asStr()[self.code.length() - 1] }
 
-    fn blank(self) -> bool { return self.code.length() == 0 && !self.hasComment }
+    fn blank(self) -> bool { return self.role != Role.Body && self.code.length() == 0 && !self.hasComment }
 
     fn startsWithCloser(self) -> bool { return self.code.length() > 0 && closes(self.code.asStr()[0]) }
 
