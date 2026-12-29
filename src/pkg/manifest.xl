@@ -61,7 +61,7 @@ export class Dep {
             return self.kind.equals("version") ? v : format("{{ {} = {} }}", &self.kind, &v)
         }
         local s = quote(&self.source)
-        return format("{{ {} = {}, source = {} }}",&self.kind, &v, &s)
+        return format("{{ {} = {}, source = {} }}", &self.kind, &v, &s)
     }
 
     fn clone(self) -> Dep {

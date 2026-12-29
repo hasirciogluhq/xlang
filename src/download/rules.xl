@@ -66,7 +66,7 @@ fn noRoots() -> String {
 export fn isTransient(e: *DownloadError) -> bool {
     switch *e {
         case DownloadError.Connect, DownloadError.ConnectTimeout, DownloadError.Io { return true }
-        case DownloadError.Url, DownloadError.Dns, DownloadError.Certificate, DownloadError.NoRoots, DownloadError.Tls,DownloadError.Protocol, DownloadError.HeadTooLarge,
+        case DownloadError.Url, DownloadError.Dns, DownloadError.Certificate, DownloadError.NoRoots, DownloadError.Tls, DownloadError.Protocol, DownloadError.HeadTooLarge,
             DownloadError.Redirect, DownloadError.Downgrade, DownloadError.Status, DownloadError.TooLarge, DownloadError.Checksum,
             DownloadError.Write {
             return false
