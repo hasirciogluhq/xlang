@@ -40,7 +40,7 @@ export fn flags() -> []Flag {
 
 define BUILDS = ",run,build,check,test,"
 
-const COMMANDS: [Command; 48] = [
+const COMMANDS: [Command; 52] = [
     Command { path: "run", help: "build and run a program", kind: Kind.Program },
     Command { path: "build", help: "build an executable", kind: Kind.Source },
     Command { path: "check", help: "type-check without writing anything", kind: Kind.Source },
@@ -61,10 +61,12 @@ const COMMANDS: [Command; 48] = [
     Command { path: "pkg install", help: "download the dependencies, or add new ones", kind: Kind.Nothing },
     Command { path: "pkg update", help: "move dependencies to their newest release", kind: Kind.Dependency },
     Command { path: "pkg remove", help: "remove dependencies", kind: Kind.Dependency },
+    Command { path: "pkg info", help: "what the package index knows about a package", kind: Kind.Dependency },
     Command { path: "pkg list", help: "show the locked packages", kind: Kind.Nothing },
     Command { path: "pkg tree", help: "show which package needs which", kind: Kind.Nothing },
     Command { path: "pkg outdated", help: "show the dependencies with a newer release", kind: Kind.Nothing },
     Command { path: "pkg clean", help: "delete the downloaded packages of all projects", kind: Kind.Nothing },
+    Command { path: "search", help: "find packages in the package index", kind: Kind.Nothing },
     Command { path: "install", help: "build and install a program from git", kind: Kind.Nothing },
     Command { path: "uninstall", help: "remove installed programs", kind: Kind.Installed },
     Command { path: "lc", help: "the installed compilers", kind: Kind.Group },
@@ -85,13 +87,15 @@ const COMMANDS: [Command; 48] = [
     Command { path: "sysroot install", help: "download the libraries", kind: Kind.Nothing },
     Command { path: "sysroot list", help: "show the installed libraries", kind: Kind.Nothing },
     Command { path: "sysroot remove", help: "delete the libraries", kind: Kind.Nothing },
+    Command { path: "docs", help: "search the documentation", kind: Kind.Nothing },
+    Command { path: "mcp", help: "serve documentation and packages to AI agents", kind: Kind.Nothing },
     Command { path: "completion", help: "print the completion script of a shell", kind: Kind.Shell },
     Command { path: "self-update", help: "replace this xl with the newest release", kind: Kind.Nothing },
     Command { path: "version", help: "print the version", kind: Kind.Nothing },
     Command { path: "help", help: "list the commands", kind: Kind.Nothing },
 ]
 
-const FLAGS: [Flag; 32] = [
+const FLAGS: [Flag; 37] = [
     Flag { of: ",run,build,check,", name: "--progress=", help: "none, text, json: the output of xlc itself" },
     Flag { of: BUILDS, name: "-O2", help: "optimize" },
     Flag { of: BUILDS, name: "-O3", help: "optimize more" },
@@ -104,7 +108,12 @@ const FLAGS: [Flag; 32] = [
     Flag { of: ",run,build,check,test,env,", name: "--std=", help: "replace the stdlib" },
     Flag { of: ",run,build,test,", name: "--no-cache", help: "compile everything again" },
     Flag { of: ",clean,", name: "--global", help: "the cache all projects share" },
-    Flag { of: ",env,", name: "--json", help: "one JSON object" },
+    Flag { of: ",env,search,docs,pkg info,", name: "--json", help: "one JSON object" },
+    Flag { of: ",search,docs,", name: "--limit", help: "the most results to show" },
+    Flag { of: ",search,", name: "--keyword", help: "only packages with this keyword" },
+    Flag { of: ",search,", name: "--sort", help: "relevance, dependents, updated, added, name" },
+    Flag { of: ",docs,", name: "--page", help: "print a page as Markdown" },
+    Flag { of: ",install,pkg add,pkg install,", name: "--yes", help: "take a name that changed hands without asking" },
     Flag { of: ",test,", name: "--exclude", help: "skip the files a pattern selects" },
     Flag { of: ",test,", name: "--jobs", help: "files at once" },
     Flag { of: ",test,", name: "--quiet", help: "the output of failures only" },
@@ -115,7 +124,7 @@ const FLAGS: [Flag; 32] = [
     Flag { of: ",fmt,", name: "--diff", help: "print the changes" },
     Flag { of: ",fmt,", name: "--stdin", help: "standard input to standard output" },
     Flag { of: ",fmt,", name: "--indent", help: "the indent width" },
-    Flag { of: ",new,init,", name: "--ci", help: "add the workflows that test and release" },
+    Flag { of: ",new,init,", name: "--ci", help: "add the workflows that test, release and publish" },
     Flag { of: ",install,", name: "--source", help: "the repository to clone" },
     Flag { of: ",install,", name: "--force", help: "build it again" },
     Flag { of: ",install,", name: "--list", help: "show the installed programs" },
