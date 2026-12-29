@@ -8,7 +8,9 @@
 // `$XLC` (a compiler binary) and `$XLANG_STD` (a stdlib directory), then `--std=<dir>` replace either part on its own
 // (build/setup.xl): for working on the compiler or the stdlib from a checkout.
 from "std" import String, Vec, Option, Result, split, format, fsReadAllString, files
+from "std/testing" import assert
 from "../core/problem" import Problem, Done, done, fail
+from "../core/tag" import valid as validTag
 from "../core/host" import xlangHome, join, joinS, exe, variable
 from "../core/scan" import Scan, quote
 from "../core/store" import writeAtomic
@@ -131,12 +133,21 @@ export fn usable(t: *Toolchain) -> Done {
     return done()
 }
 
+/// Whether `name` can be the directory of a release: a release tag, and not what a failed install left (`v1.0.0-rc.1.partial`).
+/// Other programs put files of their own beside them, such as the `.DS_Store` of the macOS Finder.
+fn isReleaseName(name: *String) -> bool { return validTag(name) && !name.endsWith(".partial") }
+
+@test fn onlyAVersionTagNamesARelease() {
+    for good in ["v1.0.0", "v1.0.0-rc.32", "2.3.4"] { assert!(isReleaseName(&String(*good))) }
+    for bad in ["", ".DS_Store", "v1.0.0.partial", "v1.0.0-rc.1.partial", "latest", "v1", "._v1.0.0"] { assert!(!isReleaseName(&String(*bad))) }
+}
+
 /// The installed tags of `kind` (`xlc` or `std`).
 export fn installed(kind: str) -> Vec<String> {
     local dir = kindDir(kind)
     local out: Vec<String> = Vec<String>()
     for name in files.listDir(&dir) {
-        if !name.endsWith(".partial") { out.push(name.clone()) }
+        if isReleaseName(name) && files.isDir(&joinS(&dir, name)) { out.push(name.clone()) }
     }
     return out
 }
@@ -170,7 +181,7 @@ export fn cleanReleases(kind: str, activeTag: *String) -> Vec<String> {
             files.removeAll(&p)
             continue
         }
-        if name.equals(activeTag) { continue }
+        if name.equals(activeTag) || !isReleaseName(name) { continue }
         if files.removeAll(&releaseDir(kind, name)) { out.push(name.clone()) }
     }
     return out
