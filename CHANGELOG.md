@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.0.0-rc.18](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.17...v1.0.0-rc.18) (2026-12-29)
+
+
+### Features
+
+* **docs:** search the documentation and read its pages ([cd4ba95](https://github.com/hasirciogluhq/xlang/commit/cd4ba95c0a3ad2aa5f2d93f350d96dffc7ce52e8))
+* **mcp:** serve the documentation and the packages to AI agents ([a993fda](https://github.com/hasirciogluhq/xlang/commit/a993fda4d69dbe7e62668dcecd7f67e8ec00885c))
+* **new:** --ci writes the workflow that publishes to the package index ([5455af9](https://github.com/hasirciogluhq/xlang/commit/5455af95f08f5a1abb20eb424f7e09b283b40c35))
+* **pkg:** ask the package index for short names, commits and vulnerabilities ([cb44f50](https://github.com/hasirciogluhq/xlang/commit/cb44f5037af2d5c48c108a81cc07b9c512dc6414))
+* **pkg:** short names of the package index in xlang.toml ([cfeb073](https://github.com/hasirciogluhq/xlang/commit/cfeb073014a4856662c098a84237a2e1a78e1985))
+
+
+### Bug Fixes
+
+* **docs:** show page addresses that Git Bash leaves alone ([a088f7a](https://github.com/hasirciogluhq/xlang/commit/a088f7aff42447799d79d094b6a8d4d244012ef8))
+* **fmt:** keep texts of several lines and raw literals as they are ([a883f69](https://github.com/hasirciogluhq/xlang/commit/a883f692fffcf97444dc864d509315ca570636fb))
+* **lc:** list only version tags as installed releases ([71e8781](https://github.com/hasirciogluhq/xlang/commit/71e8781d0929c0a45282e3be696e8845285e7213))
+* **mcp:** show the configuration with single braces ([9b574b7](https://github.com/hasirciogluhq/xlang/commit/9b574b7325048a548295b314c350241935341be2))
+* **watch:** build with xl-std 2.3 ([d69067d](https://github.com/hasirciogluhq/xlang/commit/d69067dd5f8781acfa5e95c713d604ac3eea0f1c))
+
 ## [1.0.0-rc.17](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.16...v1.0.0-rc.17) (2026-12-26)
 
 
