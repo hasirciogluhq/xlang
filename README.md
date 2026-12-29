@@ -2,7 +2,7 @@
 
 A low-level systems programming language with a self-hosted native compiler, no libc and no C runtime. The compiler, `xlc`, is written in xlang and builds itself; every backend stage is its own xlang code: the code generators of each CPU, the object writers and the linker. No external compiler, assembler or linker runs. The compiler knows the language, the CPU primitives and a closed list of builtins; memory, I/O, threads, sockets, HTTP and TLS are ordinary xlang code in the standard library.
 
-[Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](https://hasirciogluhq.github.io/xlang-docs/known-limitations/) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
+[Documentation](https://hasirciogluhq.github.io/xlang-docs/) · [Known limitations](https://hasirciogluhq.github.io/xlang-docs/compiler/limitations/) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 ```xlang
 from "std" import println
@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/un
 irm https://raw.githubusercontent.com/hasirciogluhq/xlang/main/scripts/uninstall.ps1 | iex   # Windows
 ```
 
-The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](https://hasirciogluhq.github.io/xlang-docs/compiler/install/).
+The compiler needs no other tool: it links executables and libraries with its own linker. Details: [installation](https://hasirciogluhq.github.io/xlang-docs/start/install/).
 
 ## Usage
 
@@ -93,7 +93,7 @@ xl self-update                        # the newest xl
 
 Packages are git repositories; the [package index](https://xl-packages.hasircioglu.workers.dev) lists them and stores no code. A package can be named by its repository or by its short name in the index; `xlang.toml` and `xlang.lock` always hold the repository. When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A repository installs without the index too: `XL_REGISTRY=off` asks it nothing, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
 
-The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/compiler/cli/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
+The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/xl/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 
 ## Build from source
 
@@ -108,7 +108,7 @@ If that release does not work, the compiler and git are enough: `scripts/build.s
 
 ## Status
 
-`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `main` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](https://hasirciogluhq.github.io/xlang-docs/known-limitations/), and what comes next in the [roadmap](ROADMAP.md).
+`xl` is a release candidate (the newest one is on the [releases page](https://github.com/hasirciogluhq/xlang/releases)); the language and the compiler are pre-1.0. The `main` branch carries no backward compatibility: when behavior changes, the old form is removed from code, tests and docs. Open gaps are recorded in the [known limitations](https://hasirciogluhq.github.io/xlang-docs/compiler/limitations/), and what comes next in the [roadmap](ROADMAP.md).
 
 ## Releases
 

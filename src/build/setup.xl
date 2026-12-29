@@ -213,5 +213,5 @@ fn applyLocal(s: *Setup) -> Done {
 }
 
 fn badLocal(file: *String, line: usize, text: *String) -> Done {
-    return fail<bool>("E0740", format("{}:{}: `{}` is not a setting of xlang.local.toml", file, line + 1, text), String("use [toolchain] xlc/std, [modules] \"<name>\" = \"<dir>\" or [build] flags = [...]; see xlang-docs compiler/packages"))
+    return fail<bool>("E0740", format("{}:{}: `{}` is not a setting of xlang.local.toml", file, line + 1, text), String("use [toolchain] xlc/std, [modules] \"<name>\" = \"<dir>\" or [build] flags = [...]; see https://hasirciogluhq.github.io/xlang-docs/xl/packages/"))
 }
