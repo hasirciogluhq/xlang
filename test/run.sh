@@ -1289,6 +1289,8 @@ mcp() {
   code=$?
   set -e
 }
+run "$xl" mcp --help
+expect "mcp --help shows a configuration that can be copied" 0 '  {"mcpServers": {"xlang": {"command": "xl", "args": ["mcp"]}}}'
 start='{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
 # tool <name> <arguments>: a call of the older protocol.
 tool() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$1" "$2"; }
