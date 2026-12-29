@@ -2,11 +2,12 @@
 //
 //   .github/workflows/ci.yml          `xl test` on every push and pull request
 //   .github/workflows/release.yml     release-please, and for a program the archives of every target
+//   .github/workflows/publish.yml     tells the package index about a release tag
 //   release-please-config.json        how versions and the changelog are made
 //   .release-please-manifest.json     the version released last
 //
-// The two workflows only call the reusable ones of this repository (.github/workflows/xl-ci.yml, xl-release.yml) at the tag `ci-v0`,
-// so a project gets their fixes without a change of its own. A library is released by its tag alone, because `xl pkg install` takes
+// The workflows only call the reusable ones of this repository (.github/workflows/xl-ci.yml, xl-release.yml, xl-publish.yml), the
+// first two at the tag `ci-v0`, so a project gets their fixes without a change of its own. A library is released by its tag alone, because `xl pkg install` takes
 // it from there; a program's release stays a draft until its archives are uploaded.
 from "std" import String, Vec, Result, format, println, files
 from "../core/problem" import Problem, Done, done, fail
@@ -24,6 +25,9 @@ define CONFIG_HEAD = "{\n  \"$schema\": \"https://raw.githubusercontent.com/goog
 /// A program's release is a draft until its archives are there; the tag is made at once, for the build to check out.
 define CONFIG_DRAFT = "  \"draft\": true,\n  \"force-tag-creation\": true,\n"
 define CONFIG_TAIL = "  \"packages\": {\n    \".\": {}\n  }\n}\n"
+
+/// Not at a `ci-v0` tag as the others: what the package index asks of a run changes with the index.
+define PUBLISH_YML = "name: publish\n\n# Tells the package index about a release tag (https://xl-packages.hasircioglu.workers.dev/publish). No key is needed: GitHub\n# signs who runs this. A tag that a workflow made, as release-please does, starts no other workflow; run this one for it by hand:\n#   gh workflow run publish.yml --ref v1.2.0\non:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n\npermissions:\n  id-token: write\n\njobs:\n  publish:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-publish.yml@main\n"
 
 /// With 0.0.0 the first `feat:` commit makes 0.1.0.
 define MANIFEST_JSON = "{\n  \".\": \"0.0.0\"\n}\n"
@@ -57,6 +61,7 @@ fn ciFiles(entry: *String) -> Vec<CiFile> {
     local out = Vec<CiFile>()
     out.push(CiFile(".github/workflows/ci.yml", String(CI_YML)))
     out.push(CiFile(".github/workflows/release.yml", release))
+    out.push(CiFile(".github/workflows/publish.yml", String(PUBLISH_YML)))
     out.push(CiFile("release-please-config.json", config))
     out.push(CiFile(".release-please-manifest.json", String(MANIFEST_JSON)))
     return out
@@ -91,6 +96,7 @@ export fn writeCi(dir: *String, entry: *String) -> Done {
 export fn ciNotes() {
     println("CI: on GitHub, turn on Settings > Actions > General > \"Allow GitHub Actions to create and approve pull requests\";")
     println("    push to main with a `feat:` or `fix:` commit, and merge the release pull request that opens")
+    println("    list the release in the package index with `gh workflow run publish.yml --ref <tag>`; a tag you push yourself is listed at once")
 }
 
 /// The program root of the project at `dir`, relative to it: the main.xl `xl build` takes. Empty for a library.
