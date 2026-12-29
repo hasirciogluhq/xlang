@@ -89,7 +89,12 @@ fn run(args: *Vec<String>) -> Done {
         if h.excerpt.length() > 0 { println("    {}", &h.excerpt) }
     }
     if hits.length() > limit { println("\n{} of {} pages; --limit shows more", limit, hits.length()) }
-    if !hits.isEmpty() { println("\nread one with `xl docs --page {}`", &hits.get(0).address) }
+    // Without its first slash, which Git Bash on Windows would make a path of its own directory.
+    if !hits.isEmpty() {
+        local address = hits.get(0).address.clone()
+        if address.length() > 1 && address.startsWith("/") { address = address.slice(1, address.length() - 1) }
+        println("\nread one with `xl docs --page {}`", &address)
+    }
     return done()
 }
 

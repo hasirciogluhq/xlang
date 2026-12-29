@@ -1255,13 +1255,14 @@ run "$xl" docs drop owner --json --limit 1
 expect "docs --json" 0 '{"total":1,"hits":[{"page":"/language/classes/","title":"Classes","tab":"Language","heading":"Drop"'
 run "$xl" docs unicorns
 expect "docs without a hit" 0 "no page has all of these words"
-run "$xl" docs --page /language/classes/
+# The addresses stand without their first slash: Git Bash reads /x as a path of its own directory.
+run "$xl" docs --page language/classes/
 expect "docs --page prints Markdown" 0 "# Classes"
 run "$xl" docs --page "$address/language/classes/#drop"
 expect "docs --page takes a URL" 0 "# Classes"
-run "$xl" docs --page /xlang.md
+run "$xl" docs --page xlang.md
 expect "docs --page takes the Markdown itself" 0 "# xlang in one page"
-run "$xl" docs --page /none/
+run "$xl" docs --page none/
 expect "docs --page of an unknown page is E0745" 1 "the documentation has no page /none/"
 run "$xl" docs --page /../secret.md
 expect "docs --page stays on the site" 1 "is no address of a page"
