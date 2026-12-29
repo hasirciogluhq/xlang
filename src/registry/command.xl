@@ -8,8 +8,8 @@ from "std" import String, Vec, Option, Result, JsonWriter, println, format
 from "std/testing" import assert
 from "../core/options" import Words, asksHelp
 from "../core/problem" import Problem, Done, done, fail, finish
-from "../pkg/spec" import isShortName, splitRef
-from "../pkg/manifest" import checkName, checkVersion
+from "../pkg/spec" import splitRef
+from "../pkg/manifest" import checkName, checkVersion, isShortName
 from "index" import Registry, Query, Found, Package, IndexError, indexProblem, isSort, SORTS, MOST_FOUND
 from "guard" import Guard, riskText
 
@@ -140,7 +140,7 @@ export fn lookUp(name: *String, version: *String, guard: *Guard, note: *String) 
     local at = version.clone()
     if version.length() > 0 { checkVersion(name, version, false)? }
     if isShortName(name) {
-        local found = guard.named(name, version, false)?
+        local found = guard.named(name, version)?
         id = found.package.clone()
         at = found.version.clone()
         switch *&found.handover {

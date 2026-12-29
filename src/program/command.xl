@@ -18,10 +18,10 @@ from "../core/options" import Words
 from "../core/problem" import Problem, Done, done, fail, finish
 from "../core/host" import join, joinS, exe, variable, xlangHome
 from "../core/git" import cloneTag, cloneCommit
-from "../pkg/manifest" import Dep, load
+from "../pkg/manifest" import Dep, isShortName, load
 from "../pkg/lock" import Lock, Locked, loadLock, shortCommit
 from "../pkg/resolve" import resolve, newestTag
-from "../pkg/spec" import entryOf, isShortName, repositoryOf
+from "../pkg/spec" import entryOf, repositoryOf
 from "../pkg/store" import asIndexed
 from "../registry/guard" import Guard
 from "../build/command" import Request, compileLine, compile
@@ -207,7 +207,13 @@ fn install(args: *Vec<String>) -> Done {
     if source.length() > 0 && specs.length() > 1 { return fail<bool>("E0740", String("--source belongs to one repository"), String("install them one at a time")) }
     local guard = Guard(yes)
     local wanted = Vec<Dep>()
-    for spec in specs { wanted.push(entryOf(spec, &guard)?) }
+    // Installed programs are recorded by their repository, so each install asks what the name stands for.
+    local unlocked = Lock(&String())
+    for spec in specs {
+        local d = entryOf(spec, &unlocked, &guard)?
+        d.name = d.repository.clone()
+        wanted.push(d)
+    }
     for d in wanted {
         // A directory is recorded with its full path, so that the record means the same from anywhere.
         if source.length() > 0 { d.source = files.isDir(&source) ? files.absolute(&source) : source.clone() }
@@ -230,7 +236,7 @@ fn uninstall(args: *Vec<String>) -> Done {
         // What is installed under this name comes first; only then can it be a short name of the package index. Whether the index
         // knows it or cannot be asked makes no difference: no program is found.
         if at < 0 && isShortName(a) {
-            switch repositoryOf(a, &guard) {
+            switch repositoryOf(a, &installed, &guard) {
                 case Result.Ok(repository) { at = recorded(&installed, &repository) }
                 case Result.Err(_) { }
             }

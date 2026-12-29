@@ -37,7 +37,8 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `download/stream.xl` | one TCP or TLS connection (xl-fiber) as the byte stream of xl-http, with a limit on every wait |
 | `download/rules.xl` | why a download failed, what is tried again, and where a redirect leads |
 | `pkg/manifest.xl` | `xlang.toml`: the `[dependencies]` table (version, tag, branch, rev, source, path) and `[package] root` and `edition`, edited line by line so comments and other tables survive |
-| `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository |
+| `pkg/lock.xl` | `xlang.lock`: one `[[package]]` per resolved repository, with the short names it was resolved from |
+| `pkg/names.xl` | what the short names in `xlang.toml` stand for: from the lock, else the index, and one meaning for each name in a build |
 | `pkg/resolve.xl` | minimal version selection over the dependency graph |
 | `pkg/store.xl` | the package store `$XLANG_HOME/pkg`, shared by all projects: the directory of a package, downloading, the commit check, emptying it |
 | `pkg/spec.xl` | what a person writes for a package: a repository path or a short name, with an optional `@ref` |
@@ -61,6 +62,7 @@ releases: `.github/workflows/ci.yml`, `release.yml`. The commands are documented
 | `sysroot/source.xl` | Microsoft's libraries for a Windows sysroot: the NuGet packages of the SDK and the WDK (pinned SHA-256), the C runtime of the Visual Studio channel, and which file of which archive is kept |
 | `sysroot/command.xl` | `xl sysroot install|list|remove` |
 | `build/setup.xl` | the build environment of one file: toolchain, package roots, language editions, `xlang.local.toml` |
+| `build/clash.xl` | refuses a short name that hides a module of the project, a package or the stdlib from xlc |
 | `build/command.xl` | `xl check|build|run|env` |
 | `build/cache.xl` | the build cache: its two directories, which builds use it, `xl clean` |
 | `build/abilities.xl` | which options the compiler knows, from its `--help` |

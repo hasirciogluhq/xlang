@@ -5,14 +5,16 @@
 // used: when a package needs another version of a repository the project lists, the project's version wins; when the project does
 // not list it and two packages disagree, resolution stops with E0743. `latest` takes the locked tag, or the newest stable tag when
 // the lock has none or `fresh` is set; a `branch` takes the locked commit, or the branch head likewise; a `rev` is its commit.
+// Everything counts by repository: what a short name stands for is settled first (names.xl), and the lock keeps the name.
 // Nothing here writes the manifest or the lock; the caller saves both once everything resolved.
 from "std" import String, Vec, Result, format, files
 from "../core/problem" import Problem, Done, done, fail
 from "../core/tag" import pick
 from "../core/git" import remoteTags, names, remoteBranch
 from "../core/host" import join, joinS
-from "manifest" import Manifest, Dep, load
+from "manifest" import Manifest, Dep, isShortName, load
 from "lock" import Lock, Locked
+from "names" import Meanings, settleAll
 from "store" import fetch, isStored, packageDir
 from "../registry/guard" import Guard
 
@@ -40,10 +42,13 @@ export fn newestTag(url: *String) -> Result<String, Problem> {
     return pick(&all, &any, false)
 }
 
-/// Resolves every dependency of `m` against `old` and returns the new lock. `fresh` lists the names whose `latest` ignores the lock.
-/// `guard` asks the package index about each version that is new to the lock or has to be downloaded; a project whose lock and store
-/// are complete asks nobody.
+/// Resolves every dependency of `m` against `old` and returns the new lock. `fresh` lists the repositories whose `latest` ignores the
+/// lock. `guard` asks the package index about each short name and version that is new to the lock and each package that has to be
+/// downloaded; a project whose lock and store are complete asks nobody.
 export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, guard: *Guard) -> Result<Lock, Problem> {
+    settleAll(m, old, guard)?
+    local meanings = Meanings()
+    for d in m.deps { if isShortName(&d.name) { meanings.add(&d.name, &d.repository, &String())? } }
     local root = m.root()
     local out = Lock(&old.file)
     local queue: Vec<Want> = Vec<Want>()
@@ -71,22 +76,31 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, guard: *Guard) 
             enqueue(&queue, &dir, &d.name)?
             continue
         }
-        local have = out.find(&d.name)
+        if !direct { d.repository = meanings.of(&d, &by, &base, old, guard)? }
+        local have = out.find(&d.repository)
         if have >= 0 {
             local got = out.entries.get(have as usize)
+            got.call(&d.name)
             local same = d.kind.equals(&got.kind) && d.ref.equals(&got.ref)
-            if same || d.latest() || m.find(&d.name) >= 0 { continue }
+            if same || d.latest() || m.holding(&d.repository) >= 0 { continue }
             local a = d.want()
             local b = got.want()
-            return fail<Lock>("E0743", format("{} needs {} {}, but another package needs {}", &by, &d.name, &a, &b), format("choose one in the project's xlang.toml: `xl pkg add {}@<tag>`", &d.name))
+            return fail<Lock>("E0743", format("{} needs {} {}, but another package needs {}", &by, &d.repository, &a, &b), format("choose one in the project's xlang.toml: `xl pkg add {}@<tag>`", &d.repository))
         }
-        if !direct && m.find(&d.name) >= 0 { continue }
+        if !direct && m.holding(&d.repository) >= 0 {
+            // The project uses a directory in its place, which has no entry in the lock that could keep the name.
+            if isShortName(&d.name) {
+                return fail<Lock>("E0743", format("{} needs {} by its short name `{}`, but the project lists it as a path", &by, &d.repository, &d.name),
+                    format("list it with its version, and name the directory in xlang.local.toml: [modules] \"{}\" = \"<dir>\"", &d.repository))
+            }
+            continue
+        }
         local written = d.url()
         local url = relative(&base, &written)
         local refresh = false
-        for f in fresh { if f.equals(&d.name) { refresh = true } }
+        for f in fresh { if f.equals(&d.repository) { refresh = true } }
         // The locked entry of the same kind, when the manifest still asks for what it records (any tag for `latest`).
-        local lockedAt = old.find(&d.name)
+        local lockedAt = old.find(&d.repository)
         local locked = Locked()
         local usable = false
         if lockedAt >= 0 {
@@ -94,7 +108,8 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, guard: *Guard) 
             usable = locked.kind.equals(&d.kind) && (locked.ref.equals(&d.ref) || d.latest())
         }
         local e = Locked()
-        e.name = d.name.clone()
+        e.name = d.repository.clone()
+        e.call(&d.name)
         e.kind = d.kind.clone()
         e.ref = d.ref.clone()
         e.source = url.clone()
@@ -113,7 +128,7 @@ export fn resolve(m: *Manifest, old: *Lock, fresh: *Vec<String>, guard: *Guard) 
         local indexed = e.isIndexed() && !isStored(&e) ? guard.commitOf(&e.name, &e.ref) : String()
         e.commit = fetch(&e, &indexed)?
         out.add(e)
-        enqueue(&queue, &dir, &d.name)?
+        enqueue(&queue, &dir, &d.repository)?
     }
     return Result.Ok(out)
 }

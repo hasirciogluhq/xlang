@@ -9,9 +9,8 @@ from "../core/problem" import Problem, fail
 from "../registry/guard" import Guard
 from "../registry/index" import IndexError, indexProblem
 from "lock" import Locked
-from "manifest" import checkName, checkVersion, isCommit
+from "manifest" import checkName, checkVersion, isCommit, isShortName
 from "resolve" import newestTag
-from "spec" import isShortName
 from "store" import COMMIT_MARK, fetch, packageDir
 
 define MAX_FILE = 1048576       // bytes of the largest file that is read
@@ -35,7 +34,7 @@ export fn open(name: *String, ref: *String, guard: *Guard) -> Result<Opened, Pro
     if ref.length() > 0 && !isCommit(ref) { checkVersion(name, ref, false)? }
     local indexed = String()
     if isShortName(name) {
-        local found = guard.named(name, &(isCommit(ref) ? String() : ref.clone()), false)?
+        local found = guard.named(name, &(isCommit(ref) ? String() : ref.clone()))?
         e.name = found.package.clone()
         if ref.length() == 0 { e.ref = found.version.clone() }
         if !isCommit(ref) { indexed = found.commit.clone() }
