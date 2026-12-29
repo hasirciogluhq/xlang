@@ -5,4 +5,4 @@ root = "src"
 edition = "2027-q1-merve"
 
 [dependencies]
-"github.com/hasirciogluhq/xl-color" = "v0.2.0"
+"github.com/hasirciogluhq/xl-color" = "v0.2.3"

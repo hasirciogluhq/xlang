@@ -2,6 +2,6 @@
 
 [[package]]
 name = "github.com/hasirciogluhq/xl-color"
-version = "v0.2.0"
-commit = "3b82e77599728fffc55c6edef7ff994d464b7b0c"
+version = "v0.2.3"
+commit = "34cb693e9b2c73142fc3542e59dd39357fa16aa0"
 source = "https://github.com/hasirciogluhq/xl-color.git"
