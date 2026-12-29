@@ -225,7 +225,7 @@ export class Manifest {
 
     fn bad<T>(self, line: usize, what: String) -> Result<T, Problem> {
         local text = self.lines.get(line)
-        return fail<T>("E0740", format("{}:{}: `{}` {}", &self.file, line + 1, text, &what), String("see xlang-docs compiler/packages, section xlang.toml"))
+        return fail<T>("E0740", format("{}:{}: `{}` {}", &self.file, line + 1, text, &what), String("see https://hasirciogluhq.github.io/xlang-docs/xl/packages/"))
     }
 
     /// One `"name" = value` line.

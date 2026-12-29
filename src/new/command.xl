@@ -150,7 +150,7 @@ fn scaffold(cmd: *String, given: *Vec<String>) -> Done {
     if !files.makeDirAll(&src) {
         return fail<bool>("E0740", format("{} could not be created", &src), String("check the permissions of the directory"))
     }
-    local toml = format("# The manifest of {} (https://hasirciogluhq.github.io/xlang-docs/compiler/packages/).\n[package]\nname = \"{}\"\nroot = \"src\"\nedition = \"{}\"\n\n[dependencies]\n", &name, &name, EDITION)
+    local toml = format("# The manifest of {} (https://hasirciogluhq.github.io/xlang-docs/xl/packages/).\n[package]\nname = \"{}\"\nroot = \"src\"\nedition = \"{}\"\n\n[dependencies]\n", &name, &name, EDITION)
     writeAtomic(&manifest, &toml)?
     local ignore = String("# what xl and xlc write into the project\n.xlang/\n# one developer's overrides\nxlang.local.toml\n")
     local ignorePath = join(&dir, ".gitignore")
@@ -160,14 +160,14 @@ fn scaffold(cmd: *String, given: *Vec<String>) -> Done {
     if lib {
         local code = String("// The library of ")
         code.append(&name)
-        code.append(" (xlang-docs/compiler/packages.md); its modules live next to this file.\nfrom \"std\" import String, format\nfrom \"std/testing\" import assert\n\n/// Greets `name`.\nexport fn greet(name: *String) -> String {\n    return format(\"hello {}\", name)\n}\n\n@test\nfn greetsByName() {\n    local name = String(\"xlang\")\n    assert!(greet(&name).equals(\"hello xlang\"))\n}\n")
+        code.append("; its modules live next to this file.\nfrom \"std\" import String, format\nfrom \"std/testing\" import assert\n\n/// Greets `name`.\nexport fn greet(name: *String) -> String {\n    return format(\"hello {}\", name)\n}\n\n@test\nfn greetsByName() {\n    local name = String(\"xlang\")\n    assert!(greet(&name).equals(\"hello xlang\"))\n}\n")
         writeAtomic(&libFile, &code)?
-        local root = format("// The import root of {} (xlang-docs/compiler/packages.md): what users import.\nexport * from \"lib\"\n", &name)
+        local root = format("// The import root of {}: what users import.\nexport * from \"lib\"\n", &name)
         writeAtomic(&index, &root)?
     } else {
         local code = String("// The program root of ")
         code.append(&name)
-        code.append(" (xlang-docs/compiler/cli.md).\nfrom \"std\" import println\nfrom \"std/testing\" import assert\n\nfn greeting() -> str {\n    return \"hello from ")
+        code.append(".\nfrom \"std\" import println\nfrom \"std/testing\" import assert\n\nfn greeting() -> str {\n    return \"hello from ")
         code.append(&name)
         code.append("\"\n}\n\n@entry\nfn main() -> i32 {\n    println(greeting())\n    return 0\n}\n\n@test\nfn greetsWithTheProjectName() {\n    assert!(greeting() == \"hello from ")
         code.append(&name)

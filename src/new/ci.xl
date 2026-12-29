@@ -15,9 +15,9 @@ from "../core/host" import join, joinS, parent
 from "../core/store" import writeAtomic
 from "../pkg/manifest" import importRootOf
 
-define CI_YML = "name: ci\n\n# `xl test` on Linux and Windows (https://hasirciogluhq.github.io/xlang-docs/compiler/ci/).\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-ci.yml@ci-v0\n"
+define CI_YML = "name: ci\n\n# `xl test` on Linux and Windows (https://hasirciogluhq.github.io/xlang-docs/xl/ci/).\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-ci.yml@ci-v0\n"
 
-define RELEASE_HEAD = "name: release\n\n# release-please keeps a release pull request open; merging it makes the release\n# (https://hasirciogluhq.github.io/xlang-docs/compiler/ci/). The repository setting \"Allow GitHub Actions to create and approve\n# pull requests\" (Settings, Actions, General) must be on.\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
+define RELEASE_HEAD = "name: release\n\n# release-please keeps a release pull request open; merging it makes the release\n# (https://hasirciogluhq.github.io/xlang-docs/xl/ci/). The repository setting \"Allow GitHub Actions to create and approve\n# pull requests\" (Settings, Actions, General) must be on.\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
 define RELEASE_INPUT = "    inputs:\n      tag:\n        description: \"An existing release tag to build and upload again\"\n        type: string\n        default: \"\"\n"
 define RELEASE_JOB = "\npermissions:\n  contents: write\n  pull-requests: write\n  issues: write\n\njobs:\n  release:\n    uses: hasirciogluhq/xlang/.github/workflows/xl-release.yml@ci-v0\n"
 
