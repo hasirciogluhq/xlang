@@ -5,7 +5,7 @@
 // Each layer replaces what it names, lowest first:
 //   1. the active toolchain (`xl lc` and `xl std`, $XLANG_HOME/toolchain.toml);
 //   2. `xlang.toml`: one `-M <repository>=<dir>` per package: each `xlang.lock` entry maps to its directory in the package
-//      store (pkg/store.xl), each `path` dependency to its directory (joined with the package's own `[package] root` when its
+//      store (pkg/store.xl), under its repository and under each short name the lock has for it, each `path` dependency to its directory (joined with the package's own `[package] root` when its
 //      xlang.toml sets one), and the project itself when its `[package] name` is a repository path, so its tests and examples import it as its users do; plus the
 //      language editions: `--edition <edition>` for the project's `[package] edition` and `--edition <repository>=<edition>` for a
 //      package that names its own;
@@ -26,10 +26,12 @@ from "../core/problem" import Problem, Done, done, fail
 from "../core/host" import join, parent
 from "../core/scan" import Scan
 from "../lc/toolchain" import Toolchain, active, applyEnvironment, usable
-from "../pkg/manifest" import findManifest, load
-from "../pkg/lock" import loadLock
+from "../pkg/manifest" import findManifest, isShortName, load
+from "../pkg/lock" import Lock, loadLock
+from "../pkg/names" import settle
 from "../pkg/resolve" import relative
 from "../pkg/store" import packageDir, isStored
+from "clash" import checkClashes
 
 export define LOCAL_FILE = "xlang.local.toml"
 
@@ -76,12 +78,25 @@ export class Setup {
         return done()
     }
 
-    /// E0790 without a usable compiler and stdlib, E0741 when a package is not installed.
+    /// E0790 without a usable compiler and stdlib, E0741 when a package is not installed, and what `clear` refuses.
     fn ready(self) -> Done {
         usable(&self.tools)?
         if !self.missing.isEmpty() {
             return fail<bool>("E0741", format("{} is not installed", self.missing.get(0)), String("run `xl pkg install`"))
         }
+        return self.clear()
+    }
+
+    /// E0743 when a short name among the roots hides a module of the stdlib, a package or the project (build/clash.xl).
+    fn clear(self) -> Done {
+        local short = Vec<String>()
+        for r in self.roots { if isShortName(&r.name) { short.push(r.name.clone()) } }
+        if short.isEmpty() { return done() }
+        local dirs = Vec<String>()
+        dirs.push(self.tools.std.clone())
+        dirs.push(self.project.clone())
+        for r in self.roots { if !dirs.contains(&r.dir) { dirs.push(r.dir.clone()) } }
+        for d in dirs { checkClashes(d, &short, 0)? }
         return done()
     }
 
@@ -124,8 +139,9 @@ export fn setupOf(file: *String, std: *String) -> Result<Setup, Problem> {
     switch findManifest(&dir) {
         case Option.Some(m) {
             s.project = parent(&m)
-            mapPackages(&s, &m)?
-            applyLocal(&s)?
+            local lock = loadLock(&join(&s.project, "xlang.lock"))?
+            mapPackages(&s, &m, &lock)?
+            applyLocal(&s, &lock)?
         }
         case Option.None { }
     }
@@ -135,17 +151,17 @@ export fn setupOf(file: *String, std: *String) -> Result<Setup, Problem> {
     return Result.Ok(s)
 }
 
-/// The packages of the manifest `path`: `path` dependencies, every locked package, then the project under its own name.
-fn mapPackages(s: *Setup, path: *String) -> Done {
+/// The packages of the manifest `path`: `path` dependencies, every locked package under each of its names, then the project under its
+/// own name.
+fn mapPackages(s: *Setup, path: *String, lock: *Lock) -> Done {
     local m = load(path, true)?
     s.edition = m.edition.clone()
-    local lockFile = join(&s.project, "xlang.lock")
-    local lock = loadLock(&lockFile)?
+    settle(&m, lock)?
     for d in m.deps {
         if d.onDisk() {
             local at = relative(&s.project, &d.path)
             s.map(&d.name, &at, false)?
-        } else if lock.find(&d.name) < 0 {
+        } else if lock.find(&d.repository) < 0 {
             s.missing.push(d.name.clone())
         }
     }
@@ -155,14 +171,15 @@ fn mapPackages(s: *Setup, path: *String) -> Done {
             continue
         }
         local at = packageDir(e)
-        s.map(&e.name, &at, true)?
+        for name in lock.spellings(&e.name) { s.map(name, &at, true)? }
     }
-    if m.name.length() > 0 { s.map(&m.name, &s.project, false)? }
+    if m.name.length() > 0 { for name in lock.spellings(&m.name) { s.map(name, &s.project, false)? } }
     return done()
 }
 
-/// `xlang.local.toml` of the project over `s`; nothing when there is no such file. E0740 for a line it cannot read.
-fn applyLocal(s: *Setup) -> Done {
+/// `xlang.local.toml` of the project over `s`; nothing when there is no such file. E0740 for a line it cannot read. A package of
+/// `lock` is replaced under all its names, whichever the file has: two directories would be two packages to xlc.
+fn applyLocal(s: *Setup, lock: *Lock) -> Done {
     local file = join(&s.project, LOCAL_FILE)
     if !files.exists(&file) { return done() }
     local text = fsReadAllString(file.cstr())
@@ -197,8 +214,10 @@ fn applyLocal(s: *Setup) -> Done {
             }
             local none = String()
             if table.equals("modules") {
-                s.map(&key, &value, false)?
-                s.missing.retain(|name: *String| !name.equals(&key))
+                for spelling in lock.spellings(&key) {
+                    s.map(spelling, &value, false)?
+                    s.missing.retain(|name: *String| !name.equals(spelling))
+                }
             } else if table.equals("toolchain") && key.equals("xlc") {
                 s.tools.replace(&value, &none)
             } else if table.equals("toolchain") && key.equals("std") {

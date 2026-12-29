@@ -5,9 +5,11 @@ from "../core/problem" import Problem, Done, done, fail
 from "../core/tag" import Tag, pick
 from "../core/git" import remoteTags, names, remoteBranch
 from "../core/host" import join
-from "manifest" import Manifest, Dep, load
+from "../registry/guard" import Guard
+from "manifest" import Manifest, Dep, isShortName, load
 from "lock" import Lock, Locked, shortCommit
 from "resolve" import relative
+from "spec" import repositoryOf
 from "store" import packageDir, isStored
 
 // ---- tree ----
@@ -25,11 +27,12 @@ class Tree {
             local last = i + 1 == m.deps.length()
             local label = String()
             local dir = String()
+            local repository = isShortName(&d.name) ? self.lock.standing(&d.name) : d.name.clone()
             if d.onDisk() {
                 dir = relative(&base, &d.path)
                 label = format("{} path {}", &d.name, &d.path)
             } else {
-                local at = self.lock.find(&d.name)
+                local at = self.lock.find(&repository)
                 if at < 0 {
                     self.missing++
                     label = format("{} {} [not installed]", &d.name, &d.want())
@@ -37,6 +40,7 @@ class Tree {
                     local e = self.lock.entries.get(at as usize)
                     dir = packageDir(e)
                     label = format("{} {}", &e.name, &e.want())
+                    if isShortName(&d.name) { label.append(format(" [as {}]", &d.name)) }
                     // The project's own choice wins over what a package asks for.
                     if !d.latest() && !d.want().equals(&e.want()) { label.append(format(" (asks for {})", &d.want())) }
                     if !isStored(e) {
@@ -48,11 +52,11 @@ class Tree {
             local file = join(&dir, "xlang.toml")
             local sub = dir.length() > 0 && files.exists(&file) ? load(&file, false)? : Manifest(&file)
             local again = false
-            for o in self.opened { if o.equals(&d.name) { again = true } }
+            for o in self.opened { if o.equals(&repository) { again = true } }
             if again && !sub.deps.isEmpty() { label.append(" (*)") }
             println("{}{}{}", margin, last ? "└── " : "├── ", &label)
             if again || sub.deps.isEmpty() { continue }
-            self.opened.push(d.name.clone())
+            self.opened.push(repository.clone())
             local deeper = margin.clone()
             deeper.append(last ? "    " : "│   ")
             self.dependencies(&sub, &deeper)?
@@ -106,7 +110,8 @@ fn newer(d: *Dep, e: *Locked, base: *String) -> Result<String, Problem> {
     return Result.Ok(none)
 }
 
-export fn outdated(m: *Manifest, lock: *Lock) -> Done {
+/// `guard` tells the repository of a short name that the lock does not have.
+export fn outdated(m: *Manifest, lock: *Lock, guard: *Guard) -> Done {
     local root = m.root()
     local rows: Vec<Row> = Vec<Row>()
     local head = Row()
@@ -116,7 +121,8 @@ export fn outdated(m: *Manifest, lock: *Lock) -> Done {
     rows.push(head)
     for d in m.deps {
         if d.onDisk() { continue }
-        local at = lock.find(&d.name)
+        if d.repository.length() == 0 { d.repository = repositoryOf(&d.name, lock, guard)? }
+        local at = lock.find(&d.repository)
         local e: *Locked = at >= 0 ? lock.entries.get(at as usize) : nil
         local found = newer(d, e, &root)?
         if found.length() == 0 { continue }
@@ -142,6 +148,6 @@ export fn outdated(m: *Manifest, lock: *Lock) -> Done {
         println("{}{}  {}{}  {}", &r.name, &gap, &r.current, &gapCurrent, &r.newest)
     }
     println("")
-    println("`xl pkg update` moves them, `xl pkg update <repo>` one of them")
+    println("`xl pkg update` moves them, `xl pkg update <package>` one of them")
     return done()
 }

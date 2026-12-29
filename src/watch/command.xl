@@ -75,7 +75,13 @@ class Watch {
         if file.length() == 0 { file = joinS(&base, &String("main.xl")) }
         switch setupOf(&file, &self.request.std) {
             // A stored package never changes.
-            case Result.Ok(s) { for r in s.roots { if !r.stored { self.roots.push(files.absolute(&r.dir)) } } }
+            case Result.Ok(s) {
+                for r in s.roots {
+                    // A package with a short name is a root under both names.
+                    local dir = files.absolute(&r.dir)
+                    if !r.stored && !self.roots.contains(&dir) { self.roots.push(dir) }
+                }
+            }
             case Result.Err(p) { }
         }
     }

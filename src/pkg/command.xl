@@ -20,7 +20,8 @@ from "../core/host" import join
 from "../core/options" import Words
 from "../registry/guard" import Guard
 from "../registry/command" import info
-from "manifest" import Manifest, Dep, load, findManifest
+from "manifest" import Manifest, Dep, isShortName, load, findManifest
+from "names" import settle
 from "spec" import entryOf, repositoryOf
 from "lock" import Lock, loadLock, shortCommit
 from "resolve" import resolve, newestTag
@@ -41,9 +42,12 @@ export fn pkgUsage() {
     println("  outdated                     show the dependencies that have a newer stable tag or branch head")
     println("  clean                        delete the downloaded packages of all your projects")
     println("")
-    println("A package is a repository, github.com/user/repo, or a short name of the package index, which `xl search` searches;")
-    println("xlang.toml and xlang.lock always get the repository. A short name without a version takes the newest version its owner")
-    println("published. A name that went to another package within the last 30 days is asked about; --yes takes it without asking.")
+    println("A package is a repository, github.com/user/repo, or a short name of the package index, which `xl search` searches.")
+    println("xlang.toml keeps the form you write; `update` and `remove` take either. A package listed by its short name is imported by")
+    println("the name or by the repository. A short name without a version takes the newest version its owner published.")
+    println("")
+    println("xlang.lock holds the repository of each short name, so only a new name and `update` ask the index for it. When a name went")
+    println("to another package within the last 30 days, or stands for another one than in xlang.lock, you are asked; --yes takes it.")
     println("")
     println("A new version is compared with the package index: another commit is refused, known vulnerabilities are printed. Without")
     println("the index repositories still install. XL_REGISTRY=<url> names another index, XL_REGISTRY=off asks none.")
@@ -80,16 +84,38 @@ fn specsOf(args: *Vec<String>, guard: *Guard) -> Result<Vec<String>, Problem> {
     return Result.Ok(out)
 }
 
-/// The dependency of `m` that `name`, a repository path or a short name, stands for; E0740 when it is none.
-fn dependencyOf(m: *Manifest, name: *String, guard: *Guard) -> Result<String, Problem> {
-    local repository = m.find(name) >= 0 ? name.clone() : repositoryOf(name, guard)?
-    if m.find(&repository) < 0 { return fail<String>("E0740", format("{} is not a dependency", &repository), String("see `xl pkg list`")) }
-    return Result.Ok(repository)
+/// The project a command works on, read whole before anything is changed.
+class Project {
+    m: Manifest
+    lock: Lock
 }
 
-/// The URL `name` would be cloned from: the existing entry's source, or the default.
+/// The project here, the short names in it settled as far as its lock has them. `create` as for `manifestPath`.
+fn projectHere(create: bool) -> Result<Project, Problem> {
+    local path = manifestPath(create)?
+    local m = load(&path, true)?
+    local lock = loadLock(&lockPath(&m))?
+    settle(&m, &lock)?
+    local p = Project()
+    p.m = m
+    p.lock = lock
+    return Result.Ok(p)
+}
+
+/// The dependency of `p` that `name`, a repository path or a short name, stands for, as xlang.toml writes it; E0740 when it is none.
+fn dependencyOf(p: *Project, name: *String, guard: *Guard) -> Result<String, Problem> {
+    if p.m.find(name) >= 0 { return Result.Ok(name.clone()) }
+    local repository = repositoryOf(name, &p.lock, guard)?
+    local at = p.m.holding(&repository)
+    if at >= 0 { return Result.Ok(p.m.deps.get(at as usize).name.clone()) }
+    // It may be written by a short name that was never installed. Nothing is chosen here, so nobody is asked to confirm it.
+    for d in p.m.deps { if d.repository.length() == 0 && repositoryOf(&d.name, &p.lock, guard)?.equals(&repository) { return Result.Ok(d.name.clone()) } }
+    return fail<String>("E0740", format("{} is not a dependency", &repository), String("see `xl pkg list`"))
+}
+
+/// The URL `d` would be cloned from: the existing entry's source, or the default.
 fn urlOf(m: *Manifest, d: *Dep) -> String {
-    local at = m.find(&d.name)
+    local at = m.placeOf(d)
     return at >= 0 ? m.deps.get(at as usize).url() : d.url()
 }
 
@@ -97,51 +123,61 @@ fn add(args: *Vec<String>) -> Done {
     local guard = Guard(false)
     local specs = specsOf(args, &guard)?
     if specs.isEmpty() { return fail<bool>("E0740", String("`xl pkg add` needs at least one package"), String("xl pkg add github.com/user/repo[@v1.2.0]")) }
-    local path = manifestPath(true)?
-    local m = load(&path, true)?
+    local p = projectHere(true)?
     for spec in specs {
-        local d = entryOf(spec, &guard)?
+        local d = entryOf(spec, &p.lock, &guard)?
         if d.ref.length() == 0 { d.ref = String("latest") }
-        m.put(&d)
+        p.m.put(&d)
         local want = d.want()
         println("added {} {}", &d.name, &want)
     }
-    return m.save()
+    return p.m.save()
 }
 
 fn install(args: *Vec<String>) -> Done {
     local guard = Guard(false)
     local specs = specsOf(args, &guard)?
-    local path = manifestPath(!specs.isEmpty())?
-    local m = load(&path, true)?
+    local p = projectHere(!specs.isEmpty())?
     for spec in specs {
-        local d = entryOf(spec, &guard)?
+        local d = entryOf(spec, &p.lock, &guard)?
         if d.ref.length() == 0 {
-            local url = urlOf(&m, &d)
+            local url = urlOf(&p.m, &d)
             d.ref = newestTag(&url)?
         }
-        m.put(&d)
+        p.m.put(&d)
     }
     local none: Vec<String> = Vec<String>()
-    return apply(&m, &none, &guard)
+    return apply(&p, &none, &guard)
+}
+
+/// Asks the index again what the short name of `d` stands for. With XL_REGISTRY=off the lock keeps the answer.
+fn renew(m: *Manifest, d: *Dep, guard: *Guard) -> Done {
+    if guard.registry.isOff() && d.repository.length() > 0 { return done() }
+    local found = guard.chosen(&d.name, &String(), &d.repository)?
+    if !found.package.equalsIgnoreCase(d.repository.asStr()) {
+        println("{} is {}", &d.name, &found.package)
+        m.learn(&d.name, &found.package)
+    }
+    return done()
 }
 
 fn update(args: *Vec<String>) -> Done {
     local guard = Guard(false)
-    local path = manifestPath(false)?
-    local m = load(&path, true)?
+    local specs = specsOf(args, &guard)?
+    local p = projectHere(false)?
     local named: Vec<String> = Vec<String>()
-    for a in args { named.push(dependencyOf(&m, a, &guard)?) }
+    for a in specs { named.push(dependencyOf(&p, a, &guard)?) }
     local fresh: Vec<String> = Vec<String>()
     // Collected first: `put` re-reads the manifest, which rebuilds `deps`.
     local moves: Vec<Dep> = Vec<Dep>()
-    for d in m.deps {
+    for d in p.m.deps {
         if d.onDisk() { continue }
         local wanted = named.isEmpty()
         for n in named { if n.equals(&d.name) { wanted = true } }
         if !wanted { continue }
+        if isShortName(&d.name) { renew(&p.m, d, &guard)? }
         // `latest` and `branch` move through the lock; `tag` and `rev` are pinned by what is written.
-        fresh.push(d.name.clone())
+        fresh.push(d.repository.clone())
         if !d.kind.equals("version") || d.latest() { continue }
         local url = d.url()
         local tag = newestTag(&url)?
@@ -152,66 +188,60 @@ fn update(args: *Vec<String>) -> Done {
             moves.push(moved)
         }
     }
-    for d in moves { m.put(d) }
-    return apply(&m, &fresh, &guard)
+    for d in moves { p.m.put(d) }
+    return apply(&p, &fresh, &guard)
 }
 
 fn remove(args: *Vec<String>) -> Done {
-    if args.isEmpty() { return fail<bool>("E0740", String("`xl pkg remove` needs at least one package"), String("xl pkg remove github.com/user/repo")) }
     local guard = Guard(false)
-    local path = manifestPath(false)?
-    local m = load(&path, true)?
-    for a in args {
-        local repository = dependencyOf(&m, a, &guard)?
-        m.remove(&repository)
-        println("removed {}", &repository)
+    local specs = specsOf(args, &guard)?
+    if specs.isEmpty() { return fail<bool>("E0740", String("`xl pkg remove` needs at least one package"), String("xl pkg remove github.com/user/repo")) }
+    local p = projectHere(false)?
+    for a in specs {
+        local name = dependencyOf(&p, a, &guard)?
+        p.m.remove(&name)
+        println("removed {}", &name)
     }
     local none: Vec<String> = Vec<String>()
-    return apply(&m, &none, &guard)
+    return apply(&p, &none, &guard)
 }
 
-/// Resolves `m`, then writes xlang.toml and xlang.lock together.
-fn apply(m: *Manifest, fresh: *Vec<String>, guard: *Guard) -> Done {
-    local file = lockPath(m)
-    local old = loadLock(&file)?
-    local lock = resolve(m, &old, fresh, guard)?
-    m.save()?
+/// Resolves the project, then writes xlang.toml and xlang.lock together.
+fn apply(p: *Project, fresh: *Vec<String>, guard: *Guard) -> Done {
+    local lock = resolve(&p.m, &p.lock, fresh, guard)?
+    p.m.save()?
     lock.save()?
     for e in lock.entries {
         local short = shortCommit(&e.commit)
         local how = String(e.indirect ? " [indirect]" : "")
         local want = e.want()
-        println("  {} {} {}{}", &e.name, &want, &short, &how)
+        println("  {} {} {}{}{}", &e.name, &want, &short, &e.alias(), &how)
     }
     println("{} packages locked", lock.entries.length())
     return done()
 }
 
 fn list() -> Done {
-    local path = manifestPath(false)?
-    local m = load(&path, true)?
-    local file = lockPath(&m)
-    local lock = loadLock(&file)?
+    local p = projectHere(false)?
     local missing: usize = 0
-    for e in lock.entries {
+    for e in p.lock.entries {
         local stored = isStored(e)
         local state = String(stored ? "" : " [missing]")
         if !stored { missing++ }
         local how = String(e.indirect ? " [indirect]" : "")
         local want = e.want()
-        println("{} {} {}{}{}", &e.name, &want, &e.commit, &how, &state)
+        println("{} {} {}{}{}{}", &e.name, &want, &e.commit, &e.alias(), &how, &state)
     }
-    for d in m.deps { if d.onDisk() { println("{} path {}", &d.name, &d.path) } }
+    for d in p.m.deps { if d.onDisk() { println("{} path {}", &d.name, &d.path) } }
     if missing > 0 { return fail<bool>("E0741", format("{} packages are not installed", missing), String("run `xl pkg install`")) }
     return done()
 }
 
 /// `xl pkg outdated` when `newer`, else `xl pkg tree`.
 fn about(newer: bool) -> Done {
-    local path = manifestPath(false)?
-    local m = load(&path, true)?
-    local lock = loadLock(&lockPath(&m))?
-    return newer ? outdated(&m, &lock) : tree(&m, &lock)
+    local p = projectHere(false)?
+    local guard = Guard(false)
+    return newer ? outdated(&p.m, &p.lock, &guard) : tree(&p.m, &p.lock)
 }
 
 fn clean() -> Done {

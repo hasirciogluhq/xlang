@@ -1,0 +1,61 @@
+// A short name of the package index is an import root of the whole build, and xlc takes a root before a module next to the importing
+// file. A package `color` would silently replace the module color.xl of any other package, of the stdlib or of the project itself.
+// Such a build is refused. A repository path cannot do this: no module has a dot in its first part.
+from "std" import String, Vec, format, files, fsReadAllString
+from "std/testing" import assert
+from "../core/host" import join, joinS
+from "../core/problem" import Done, done, fail
+
+define MAX_DEPTH = 32           // of directories; it ends a loop no link shows
+
+/// The module paths the source `text` imports or re-exports from.
+fn importsOf(text: *String) -> Vec<String> {
+    local out = Vec<String>()
+    for line in text.split("\n") {
+        if !line.contains("\"") || line.trim().startsWith("//") { continue }
+        for word in ["from \"", "import \""] {
+            local at = line.find(*word)
+            if at < 0 { continue }
+            local start = at as usize + word.len
+            local rest = line.slice(start, line.length() - start)
+            local end = rest.find("\"")
+            if end >= 0 { out.push(rest.slice(0, end as usize)) }
+        }
+    }
+    return out
+}
+
+@test fn everyFormOfAnImportIsSeen() {
+    local text = String("from \"a\" import x\n  import * as b from \"b/c\"\nimport \"d\"\nexport {\n    y\n} from \"e\"\n// from \"f\" import z\nlocal s = \"g\"\n")
+    local all = importsOf(&text)
+    assert!(all.length() == 4 && all.get(0).equals("a") && all.get(1).equals("b/c") && all.get(2).equals("d") && all.get(3).equals("e"))
+}
+
+/// E0743 when a file in `dir` imports a module next to it as `name`.
+fn checkDir(dir: *String, entries: *Vec<String>, name: *String) -> Done {
+    for entry in entries {
+        if !entry.endsWith(".xl") { continue }
+        local file = joinS(dir, entry)
+        for path in importsOf(&fsReadAllString(file.cstr())) {
+            if !path.equals(name) && !path.startsWith(format("{}/", name).asStr()) { continue }
+            if !files.exists(&joinS(dir, &format("{}.xl", path))) && !files.exists(&joinS(dir, &format("{}/index.xl", path))) { continue }
+            return fail<bool>("E0743", format("{} imports the module \"{}\" next to it, but `{}` is also the short name of a package", &file, path, name),
+                format("write the repository in place of `{}` in xlang.toml, or rename the module", name))
+        }
+    }
+    return done()
+}
+
+/// Checks `dir` and what is below it against the short names `names`.
+export fn checkClashes(dir: *String, names: *Vec<String>, depth: usize) -> Done {
+    if names.isEmpty() || depth > MAX_DEPTH { return done() }
+    local entries = files.listDir(dir)
+    for name in names { if entries.contains(name) || entries.contains(&format("{}.xl", name)) { checkDir(dir, &entries, name)? } }
+    for entry in entries {
+        // A name with a dot is a file or hidden, and no directory an import can name; asking the system about each costs time.
+        if entry.contains(".") || entry.equals("node_modules") { continue }
+        local at = joinS(dir, entry)
+        if files.isDir(&at) && !files.isSymlink(&at) { checkClashes(&at, names, depth + 1)? }
+    }
+    return done()
+}

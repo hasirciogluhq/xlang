@@ -1,0 +1,95 @@
+// What the short names in xlang.toml stand for. The lock answers first, so that a locked project neither asks the package index nor
+// follows a name that went to another package; the index is asked for a name no lock has.
+//
+// The compiler has one table of import names for the whole build. A short name that a package uses in its own xlang.toml therefore has
+// to mean the same repository everywhere: `Meanings` refuses a build in which two packages, or a package and the project, differ.
+from "std" import String, Vec, Result, format
+from "std/testing" import assert
+from "../core/host" import join
+from "../core/problem" import Problem, Done, done, fail
+from "../registry/guard" import Guard
+from "lock" import Lock, loadLock
+from "manifest" import Manifest, Dep, checkName, isShortName
+
+/// Fills in what `lock` knows of the short names of `m`. E0740 when two entries are one repository.
+export fn settle(m: *Manifest, lock: *Lock) -> Done {
+    for d in m.deps {
+        if d.repository.length() > 0 { continue }
+        local had = lock.standing(&d.name)
+        if had.length() > 0 { m.learn(&d.name, &had) }
+    }
+    return m.distinct()
+}
+
+/// `settle`, and asks the index for the rest.
+export fn settleAll(m: *Manifest, lock: *Lock, guard: *Guard) -> Done {
+    settle(m, lock)?
+    for d in m.deps {
+        if d.repository.length() > 0 { continue }
+        local found = guard.chosen(&d.name, &d.release(), &String())?
+        m.learn(&d.name, &found.package)
+    }
+    return m.distinct()
+}
+
+/// One short name in the build that is resolved, and who used it first (empty: the project).
+class Use {
+    name: String
+    repository: String
+    by: String
+}
+
+/// `github.com/a/b`, or the project for an empty name.
+fn user(by: *String) -> String { return by.length() > 0 ? by.clone() : String("the project") }
+
+export class Meanings {
+    uses: Vec<Use>
+
+    /// Takes `repository` as what `name` means for `by`; E0743 when it means another one for somebody else.
+    fn add(self, name: *String, repository: *String, by: *String) -> Done {
+        for u in self.uses {
+            if !u.name.equals(name) { continue }
+            if u.repository.equals(repository) { return done() }
+            return fail<bool>("E0743", format("the short name `{}` is {} for {}, but {} for {}", name, &u.repository, &user(&u.by), repository, &user(by)),
+                format("a build has one meaning for each name: write the repository in place of `{}` in the xlang.toml of one of them", name))
+        }
+        local u = Use()
+        u.name = name.clone()
+        u.repository = repository.clone()
+        u.by = by.clone()
+        self.uses.push(u)
+        return done()
+    }
+
+    /// The repository `d` of the package `by`, whose files are in `dir`, stands for. The author's own xlang.lock says what the author
+    /// means; without one it is what the name means in this build, in `old`, the project's lock, or in the index.
+    fn of(self, d: *Dep, by: *String, dir: *String, old: *Lock, guard: *Guard) -> Result<String, Problem> {
+        if !isShortName(&d.name) { return Result.Ok(d.name.clone()) }
+        local theirs = loadLock(&join(dir, "xlang.lock"))?
+        local repository = theirs.standing(&d.name)
+        // It is somebody else's file, and the path becomes an address and a directory.
+        if repository.length() > 0 { checkName(&repository)? }
+        else { for u in self.uses { if u.name.equals(&d.name) { repository = u.repository.clone() } } }
+        if repository.length() == 0 { repository = old.standing(&d.name) }
+        if repository.length() == 0 {
+            local found = guard.chosen(&d.name, &d.release(), &String())?
+            repository = found.package.clone()
+        }
+        self.add(&d.name, &repository, by)?
+        return Result.Ok(repository)
+    }
+}
+
+@test fn aNameHasOneMeaningInABuild() {
+    local m = Meanings()
+    local (color, one, other, none) = (String("color"), String("github.com/a/color"), String("github.com/b/color"), String())
+    assert!(m.add(&color, &one, &none).isOk() && m.add(&color, &one, &String("github.com/t/p")).isOk())
+    assert!(m.add(&String("tint"), &other, &none).isOk())
+    switch m.add(&color, &other, &String("github.com/t/p")) {
+        case Result.Ok(_) { assert!(false) }
+        case Result.Err(p) {
+            assert!(p.code.equals("E0743"))
+            assert!(p.message.equals("the short name `color` is github.com/a/color for the project, but github.com/b/color for github.com/t/p"))
+        }
+    }
+}

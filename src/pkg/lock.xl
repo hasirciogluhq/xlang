@@ -4,17 +4,21 @@
 //
 //     [[package]]
 //     name = "github.com/user/repo"
+//     names = ["repo"]                    # the short names it was resolved from; the line is missing without one
 //     version = "v1.2.0"                  # or tag / branch / rev, as the dependency names it
 //     commit = "<40 hex digits>"
 //     source = "https://github.com/user/repo.git"
 //     indirect = true                     # only another package needs it
 from "std" import String, Vec, Option, Result, split, format, fsReadAllString, files
+from "std/testing" import assert
 from "../core/problem" import Problem, Done, done, fail
 from "../core/scan" import Scan, quote
 from "../core/store" import writeAtomic
+from "manifest" import isShortName
 
 export class Locked {
     name: String
+    names: Vec<String> // the short names the project and its packages write for it, sorted
     kind: String       // `version` (the resolved release tag), `tag`, `branch` or `rev`, as in manifest.xl `Dep`
     ref: String
     commit: String
@@ -39,9 +43,24 @@ export class Locked {
         return self.kind.equals("version") ? self.ref.clone() : format("{} {}", &self.kind, &self.ref)
     }
 
+    /// Records that `name` stands for this package; a repository path adds nothing.
+    fn call(self, name: *String) {
+        if !isShortName(name) || self.names.contains(name) { return }
+        self.names.push(name.clone())
+        self.names.sortBy(fn(a: *String, b: *String) -> i32 { return a.compare(b) })
+    }
+
+    /// ` [as color]` for messages; empty without a short name.
+    fn alias(self) -> String {
+        local out = String()
+        for n in self.names { out.append(format(" [as {}]", n)) }
+        return out
+    }
+
     fn clone(self) -> Locked {
         local l = Locked()
         l.name = self.name.clone()
+        l.names = self.names.clone()
         l.kind = self.kind.clone()
         l.ref = self.ref.clone()
         l.commit = self.commit.clone()
@@ -70,6 +89,25 @@ export class Lock {
         return -1
     }
 
+    /// The repository the short name `name` stands for; an empty String when no entry has it.
+    fn standing(self, name: *String) -> String {
+        for e in self.entries { if e.names.contains(name) { return e.name.clone() } }
+        return String()
+    }
+
+    /// Every name the package `name`, a repository path or a short name, is imported by; only `name` for one without an entry.
+    fn spellings(self, name: *String) -> Vec<String> {
+        local out = Vec<String>()
+        for e in self.entries {
+            if !e.name.equals(name) && !e.names.contains(name) { continue }
+            out.push(e.name.clone())
+            for n in e.names { out.push(n.clone()) }
+            return out
+        }
+        out.push(name.clone())
+        return out
+    }
+
     /// Adds `e` keeping the entries sorted by name.
     fn add(self, e: Locked) {
         local at = self.entries.length()
@@ -89,7 +127,10 @@ export class Lock {
             local ref = quote(&e.ref)
             local commit = quote(&e.commit)
             local source = quote(&e.source)
-            out.append(format("\n[[package]]\nname = {}\n{} = {}\ncommit = {}\nsource = {}\n", &name, &e.kind, &ref, &commit, &source).asStr())
+            local names = String()
+            for n in e.names { names.append(format("{}{}", names.length() > 0 ? ", " : "", &quote(n))) }
+            if names.length() > 0 { names = format("names = [{}]\n", &names) }
+            out.append(format("\n[[package]]\nname = {}\n{}{} = {}\ncommit = {}\nsource = {}\n", &name, &names, &e.kind, &ref, &commit, &source).asStr())
             if e.indirect { out.append("indirect = true\n") }
         }
         return out
@@ -107,9 +148,13 @@ fn bad(file: *String, line: usize, what: str) -> Result<Lock, Problem> {
 
 /// Reads the lock at `path`; an empty lock when the file does not exist.
 export fn loadLock(path: *String) -> Result<Lock, Problem> {
+    if !files.exists(path) { return Result.Ok(Lock(path)) }
+    return readLock(path, &fsReadAllString(path.cstr()))
+}
+
+/// The lock `text` of the file `path`.
+fn readLock(path: *String, text: *String) -> Result<Lock, Problem> {
     local lock = Lock(path)
-    if !files.exists(path) { return Result.Ok(lock) }
-    local text = fsReadAllString(path.cstr())
     local open = false
     local cur = Locked()
     for line, i in split(text.asStr(), "\n") {
@@ -134,6 +179,20 @@ export fn loadLock(path: *String) -> Result<Lock, Problem> {
             cur.indirect = w.equals("true")
             continue
         }
+        if key.equals("names") {
+            switch s.strings() {
+                case Option.Some(list) {
+                    for n in list {
+                        if !isShortName(n) { return bad(path, i, "a name that is no short name") }
+                        // Two tables with one name are what a merge of two branches can leave.
+                        if lock.standing(n).length() > 0 { return bad(path, i, "a short name that stands for another package already") }
+                        cur.call(n)
+                    }
+                }
+                case Option.None { return bad(path, i, "a value that is no list of strings") }
+            }
+            continue
+        }
         local value = String()
         switch s.string() {
             case Option.Some(v) { value = v.clone() }
@@ -151,3 +210,49 @@ export fn loadLock(path: *String) -> Result<Lock, Problem> {
     if open { lock.add(cur.clone()) }
     return Result.Ok(lock)
 }
+
+#if test
+define TWO = """
+    # xlang.lock: written by `xl pkg`; do not edit.
+
+    [[package]]
+    name = "github.com/t/color"
+    names = ["color", "xl-color"]
+    version = "v1.0.0"
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    source = "https://github.com/t/color.git"
+
+    [[package]]
+    name = "github.com/t/tint"
+    version = "v1.0.0"
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    source = "https://github.com/t/tint.git"
+    indirect = true
+    """
+
+@test fn aLockKeepsTheShortNames() {
+    local lock = readLock(&String("xlang.lock"), &String(TWO)).unwrap()
+    assert!(lock.text().equals(&format("{}\n", TWO)))
+    assert!(lock.standing(&String("xl-color")).equals("github.com/t/color") && lock.standing(&String("tint")).length() == 0)
+    for name in ["color", "github.com/t/color"] {
+        local all = lock.spellings(&String(*name))
+        assert!(all.length() == 3 && all.get(0).equals("github.com/t/color") && all.get(1).equals("color") && all.get(2).equals("xl-color"))
+    }
+    assert!(lock.spellings(&String("tint")).length() == 1)
+    lock.entries.get(1).call(&String("hue"))
+    lock.entries.get(1).call(&String("hue"))
+    lock.entries.get(1).call(&String("github.com/t/tint"))
+    assert!(lock.entries.get(1).alias().equals(" [as hue]"))
+}
+
+@test fn aLockWithWrongShortNamesIsRefused() {
+    for c in [("color", "no list"), ("[\"std\"]", "no short name"), ("[\"../a\"]", "no short name"), ("[\"xl-color\"]", "another package already")] {
+        local (names, why) = *c
+        local text = String(TWO).replaceAll("name = \"github.com/t/tint\"", format("name = \"github.com/t/tint\"\nnames = {}", names).asStr())
+        switch readLock(&String("xlang.lock"), &text) {
+            case Result.Ok(_) { assert!(false) }
+            case Result.Err(p) { assert!(p.code.equals("E0740") && p.message.contains(why)) }
+        }
+    }
+}
+#endif

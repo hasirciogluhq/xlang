@@ -91,7 +91,17 @@ xl self-update                        # the newest xl
 
 `build`, `run` and `test` compile only what changed, with a compiler newer than 1.0.0-rc.22: the stdlib and the packages are compiled once for all projects, the modules of a project are kept in its `.xlang/build`. Packages given by a `path` count as modules of the project. Builds with `-O2` or `-O3` and with `--no-cache` compile everything.
 
-Packages are git repositories; the [package index](https://xl-packages.hasircioglu.workers.dev) lists them and stores no code. A package can be named by its repository or by its short name in the index; `xlang.toml` and `xlang.lock` always hold the repository. When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A repository installs without the index too: `XL_REGISTRY=off` asks it nothing, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
+Packages are git repositories; the [package index](https://xl-packages.hasircioglu.workers.dev) lists them and stores no code. `xlang.toml` names a package by its repository or by its short name in the index, and keeps the form you wrote:
+
+```toml
+[dependencies]
+"github.com/user/xl-color" = "v1.0.0"
+xl-web = "v3.0.0"
+```
+
+The second one is imported as `"xl-web"` or by its repository. `xlang.lock` holds the repository, the commit and the short name, so a locked project never asks the index what a name stands for; `xl pkg update` does, and asks you when it is another package now.
+
+When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A repository installs without the index too: `XL_REGISTRY=off` asks it nothing, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
 
 The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/xl/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 

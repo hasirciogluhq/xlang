@@ -1140,8 +1140,12 @@ printf '[dependencies]\n' >"$indexed/xlang.toml"
 inside "$indexed" "$xl" pkg install color
 expect "pkg install of a short name says what it is" 0 "color is github.com/t/color v1.1.0"
 out=$(cat "$indexed/xlang.toml" "$indexed/xlang.lock")
-expect "xlang.toml holds the repository" 0 '"github.com/t/color" = "v1.1.0"'
-expect "xlang.lock holds the repository" 0 'name = "github.com/t/color"'
+expect "xlang.toml holds the short name" 0 '
+color = "v1.1.0"'
+expect "xlang.lock holds the repository and the name" 0 'name = "github.com/t/color"
+names = ["color"]
+version = "v1.1.0"
+commit = "'"$new"'"'
 inside "$indexed" "$xl" run main.xl
 expect "a package of a short name builds" 91 ""
 asked=$(wc -l <"$site/requests")
@@ -1153,12 +1157,12 @@ expect "a known vulnerability is a warning" 0 "warning: github.com/t/color v1.0.
 inside "$indexed" "$xl" pkg update color
 expect "pkg update takes a short name" 0 "github.com/t/color"
 inside "$indexed" "$xl" pkg remove color
-expect "pkg remove takes a short name" 0 "removed github.com/t/color"
+expect "pkg remove takes a short name" 0 "removed color"
 inside "$indexed" "$xl" pkg remove color
 expect "pkg remove of what is no dependency" 1 "github.com/t/color is not a dependency"
 inside "$indexed" "$xl" pkg add color
 out=$(cat "$indexed/xlang.toml")
-expect "pkg add writes the repository and its version" 0 '"github.com/t/color" = "v1.1.0"'
+expect "pkg add writes the short name and its version" 0 'color = "v1.1.0"'
 inside "$indexed" "$xl" pkg install nobody
 expect "an unknown short name installs nothing" 1 "E0745"
 inside "$indexed" "$xl" pkg install Color
@@ -1217,6 +1221,198 @@ rm "$api/packages/github.com/t/color@v1.1.0.json"
 inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
 [[ "$out" == *note:* ]] && out="noted" || out="silent"
 expect "a repository the index does not know installs without a word" 0 "silent"
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+
+# A short name in xlang.toml. The index says what it stands for once; xlang.lock keeps the answer.
+named v1.1.0 "$new" null >"$api/names/color@v1.1.0.json"
+# listed <line...>: the project with these lines in [dependencies] and no lock.
+listed() {
+  { printf '[dependencies]\n'; printf '%s\n' "$@"; } >"$indexed/xlang.toml"
+  rm -f "$indexed/xlang.lock"
+}
+printf 'export class Shade {\n    v: i32\n    fn init(self, v: i32) { self.v = v }\n}\nexport fn red() -> i32 { return 91 }\n' >"$repos/color/src/index.xl"
+commit "$repos/color" v1.1.1
+shade=$(git -C "$repos/color" rev-parse v1.1.1)
+named v1.1.1 "$shade" null >"$api/names/color@v1.1.1.json"
+# Both names are one module, or the types would differ.
+printf 'from "color" import Shade, red\nfrom "github.com/t/color" import Shade as Same\nfn value(s: *Same) -> i32 { return s.v }\n@entry fn main() -> i32 {\n    local s = Shade(2)\n    return red() + value(&s)\n}\n' >"$indexed/both.xl"
+for key in 'color' '"color"'; do
+  listed "$key = \"v1.1.1\"   # kept"
+  inside "$indexed" "$xl" run both.xl
+  expect "$key: a build before the install is E0741" 1 "color is not installed"
+  inside "$indexed" "$xl" pkg install
+  expect "$key in xlang.toml installs" 0 "github.com/t/color v1.1.1 ${shade:0:12} [as color]"
+  out=$(cat "$indexed/xlang.toml")
+  expect "$key stays as it is written" 0 "$key = \"v1.1.1\"   # kept"
+  inside "$indexed" "$xl" run both.xl
+  expect "$key: both imports are one module" 93 ""
+done
+inside "$indexed" "$xl" run both.xl --no-cache
+expect "without the cache too" 93 ""
+inside "$indexed" "$xl" build both.xl -O2 -o "$(native "$work/both$EXE")"
+expect "and with -O2" 0 ""
+inside "$indexed" "$xl" check both.xl
+expect "check takes both imports" 0 ""
+printf 'from "color" import red\n@entry fn main() -> i32 { return red() - 91 }\n' >"$indexed/both.test.xl"
+inside "$indexed" "$xl" test --no-color both.test.xl
+expect "a test imports the short name" 0 "1 passed"
+inside "$indexed" "$xl" env --json
+expect "env gives the root of the short name" 0 '{"name":"color","dir":"'
+expect "env gives the root of the repository" 0 '{"name":"github.com/t/color","dir":"'
+
+# The lock needs no index: with another package behind the name, or without any index, the project stays what it is.
+asked=$(wc -l <"$site/requests")
+printf '{"name":"color","package":"github.com/t/tint","version":"v1.1.1","commit":"%s","risks":[],"handover":null}' "$other" >"$api/names/color.json"
+inside "$indexed" "$xl" pkg install
+expect "a locked name does not follow the index" 0 "github.com/t/color v1.1.1"
+[ "$(wc -l <"$site/requests")" = "$asked" ] && out="nothing asked" || out="asked"
+expect "and nobody is asked" 0 "nothing asked"
+run "$xl" pkg clean
+inside "$indexed" env XL_REGISTRY=off "$xl" pkg install
+expect "a locked name installs with XL_REGISTRY=off" 0 "1 packages locked"
+inside "$indexed" env XL_REGISTRY=off "$xl" pkg install color@v1.1.0
+expect "another version of a locked name as well" 0 "github.com/t/color v1.1.0"
+inside "$indexed" env XL_REGISTRY=off "$xl" pkg update color
+expect "and update, which keeps the package" 0 "color v1.1.0 -> v1.1.1"
+inside "$indexed" "$xl" pkg list
+expect "pkg list shows the name" 0 "github.com/t/color v1.1.1 $shade [as color]"
+inside "$indexed" "$xl" pkg tree
+expect "pkg tree shows the name" 0 "└── github.com/t/color v1.1.1 [as color]"
+inside "$indexed" "$xl" pkg outdated
+expect "pkg outdated reads the lock" 0 "every dependency is up to date"
+inside "$indexed" "$xl" __complete bash 2 pkg remove ""
+expect "completion offers the name as it is written" 0 "color	v1.1.1"
+rm "$indexed/xlang.lock"
+inside "$indexed" env XL_REGISTRY=off "$xl" pkg install
+expect "a name without a lock needs the index" 1 "the short name \`color\` needs the package index, and XL_REGISTRY is off"
+expect "and the repository is the way out" 1 "fix: write the repository in its place: github.com/user/repo"
+inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install
+expect "the same without an answer" 1 "the package index could not be asked for the name \`color\`"
+
+# The name went to another package: update asks, install does not.
+listed 'color = "v1.1.0"'
+inside "$indexed" "$xl" pkg install
+mkdir -p "$repos/tint"
+git -C "$repos/tint" init -q
+printf 'export fn red() -> i32 { return 7 }\n' >"$repos/tint/index.xl"
+commit "$repos/tint" v1.0.0
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1=https://github.com/t/tint.git
+GIT_CONFIG_KEY_1="url.$(native "$repos/tint").insteadOf"
+tint=$(git -C "$repos/tint" rev-parse v1.0.0)
+printf '{"name":"color","package":"github.com/t/tint","version":"v1.0.0","commit":"%s","risks":[],"handover":null}' "$tint" >"$api/names/color.json"
+inside "$indexed" "$xl" pkg update </dev/null
+expect "update stops when a name moved" 1 "error[E0746]: the name \`color\` stands for github.com/t/tint now, but xlang.lock has github.com/t/color"
+out=$(cat "$indexed/xlang.toml" "$indexed/xlang.lock")
+expect "and changes nothing" 1 'color = "v1.1.0"
+# xlang.lock: written by `xl pkg`; do not edit.
+
+[[package]]
+name = "github.com/t/color"'
+inside "$indexed" "$xl" pkg install color </dev/null
+expect "install of the newest version stops too" 1 "error[E0746]"
+inside "$indexed" "$xl" pkg update color --yes
+expect "update --yes takes the other package" 0 "github.com/t/tint v1.0.0 ${tint:0:12} [as color]"
+inside "$indexed" "$xl" run main.xl
+expect "the old repository is no longer there" 1 "github.com/t/color"
+named v1.1.1 "$shade" null >"$api/names/color.json"
+
+# Either form finds a dependency that is written in the other one.
+listed 'color = "v1.1.0"'
+inside "$indexed" "$xl" pkg update github.com/t/color
+expect "update by the repository, before the first install" 0 "color v1.1.0 -> v1.1.1"
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+out=$(cat "$indexed/xlang.toml")
+expect "install by the repository keeps the name" 0 '[dependencies]
+color = "v1.1.0"'
+[[ "$out" == *github* ]] && out="two" || out="one"
+expect "and adds no second line" 0 "one"
+inside "$indexed" "$xl" pkg remove github.com/t/color
+expect "remove by the repository" 0 "removed color"
+listed '"github.com/t/color" = "v1.1.0"'
+inside "$indexed" "$xl" pkg update color
+expect "update by the name" 0 "github.com/t/color v1.1.0 -> v1.1.1"
+inside "$indexed" "$xl" run both.xl
+expect "a package listed by its repository has no short name" 1 "color"
+inside "$indexed" "$xl" pkg remove color
+expect "remove by the name" 0 "removed github.com/t/color"
+
+# What cannot be: one repository twice, a short name with a source or a path.
+listed 'color = "v1.1.0"' '"github.com/t/color" = "v1.1.0"'
+inside "$indexed" "$xl" pkg install
+expect "one repository under both names is E0740" 1 "xlang.toml:3: \`github.com/t/color\` is the same repository as \`color\` in line 2: github.com/t/color"
+listed 'color = { path = "../near dep" }'
+inside "$indexed" "$xl" check main.xl
+expect "a short name has no path" 1 "xlang.toml:2: the short name \`color\` has a \`path\`"
+
+# A package that uses a short name itself. painter v1.0.0 has no lock, v1.1.0 one that agrees, v1.2.0 one that does not.
+painter="$repos/painter"
+mkdir -p "$painter"
+git -C "$painter" init -q
+printf '[dependencies]\ncolor = "v1.1.1"\n' >"$painter/xlang.toml"
+printf 'from "color" import red, Shade\nexport fn paint() -> i32 { return red() }\nexport fn shade() -> Shade { return Shade(3) }\n' >"$painter/index.xl"
+commit "$painter" v1.0.0
+painter_lock() { printf '[[package]]\nname = "%s"\nnames = ["color"]\nversion = "v1.1.1"\ncommit = "%s"\nsource = "https://%s.git"\n' "$1" "$shade" "$1" >"$painter/xlang.lock"; }
+painter_lock github.com/t/color
+commit "$painter" v1.1.0
+painter_lock github.com/t/tint
+commit "$painter" v1.2.0
+painter_lock ../../evil
+commit "$painter" v1.3.0
+paints() { printf '"example.com/t/painter" = { version = "%s", source = "%s" }' "$1" "$(native "$painter")"; }
+printf 'from "example.com/t/painter" import paint, shade\nfrom "github.com/t/color" import Shade\nfn value(s: *Shade) -> i32 { return s.v }\n@entry fn main() -> i32 {\n    local s = shade()\n    return paint() + value(&s)\n}\n' >"$indexed/painted.xl"
+for tag in v1.0.0 v1.1.0; do
+  listed "$(paints $tag)"
+  inside "$indexed" "$xl" pkg install
+  expect "a package's own short name is locked ($tag)" 0 "github.com/t/color v1.1.1 ${shade:0:12} [as color] [indirect]"
+  inside "$indexed" "$xl" run painted.xl
+  expect "and works in the files of that package ($tag)" 94 ""
+done
+inside "$indexed" "$xl" pkg tree
+expect "pkg tree follows it" 0 "    └── github.com/t/color v1.1.1 [as color]"
+listed "$(paints v1.2.0)" 'color = "v1.1.1"'
+inside "$indexed" "$xl" pkg install
+expect "two meanings of one name are E0743" 1 "error[E0743]: the short name \`color\` is github.com/t/color for the project, but github.com/t/tint for example.com/t/painter"
+[ -f "$indexed/xlang.lock" ] && out="locked" || out="not locked"
+expect "and lock nothing" 1 "not locked"
+listed "$(paints v1.3.0)"
+inside "$indexed" "$xl" pkg install
+expect "a repository in a package's lock is checked" 1 "\`../../evil\` is not a repository path"
+listed "$(paints v1.0.0)" '"github.com/t/color" = { path = "../repos/color" }'
+inside "$indexed" "$xl" pkg install
+expect "a path in place of a package others name shortly" 1 "example.com/t/painter needs github.com/t/color by its short name \`color\`, but the project lists it as a path"
+
+# xlang.local.toml replaces a package under all its names, whichever it uses.
+listed 'color = "v1.1.1"'
+inside "$indexed" "$xl" pkg install
+mkdir -p "$work/color-local"
+printf 'export class Shade {\n    v: i32\n    fn init(self, v: i32) { self.v = v }\n}\nexport fn red() -> i32 { return 50 }\n' >"$work/color-local/index.xl"
+for key in color github.com/t/color; do
+  printf '[modules]\n"%s" = "../color-local"\n' "$key" >"$indexed/xlang.local.toml"
+  inside "$indexed" "$xl" run both.xl
+  expect "xlang.local.toml replaces $key under both names" 52 ""
+done
+rm "$indexed/xlang.local.toml"
+
+# xlc takes an import root before the module next to a file, so a short name must not be the name of one.
+mkdir -p "$indexed/deep"
+printf 'export fn red() -> i32 { return 1 }\n' >"$indexed/deep/color.xl"
+inside "$indexed" "$xl" run both.xl
+expect "a module nobody imports by the name is no clash" 93 ""
+printf 'from "color" import red\nexport fn two() -> i32 { return red() * 2 }\n' >"$indexed/deep/use.xl"
+inside "$indexed" "$xl" run both.xl
+expect "a module hidden by a short name is E0743" 1 "imports the module \"color\" next to it, but \`color\` is also the short name of a package"
+rm -r "$indexed/deep"
+
+# A name written by hand is confirmed at its first install, as one of the command line.
+named v1.1.0 "$new" '{"name":"color","fromPackage":"github.com/old/color","toPackage":"github.com/t/color","fromLogin":"old","toLogin":"t","at":1,"until":2}' | tee "$api/names/color.json" >"$api/names/color@v1.1.0.json"
+listed 'color = "v1.1.0"'
+inside "$indexed" "$xl" pkg install </dev/null
+expect "a listed name that changed hands is refused without a terminal" 1 "went from github.com/old/color to github.com/t/color within the last 30 days"
+inside "$indexed" "$xl" pkg install --yes
+expect "and taken with --yes" 0 "1 packages locked"
+inside "$indexed" "$xl" pkg update color </dev/null
+expect "update does not ask again about the package that is locked" 0 "color v1.1.0 -> v1.1.1"
+named v1.1.0 "$new" null >"$api/names/color.json"
 
 # A hostile or broken answer ends in an error, never in a crash.
 for bad in '' '{' '[]' 'null' '<html>busy</html>' '{"packages":[{"id":"../../etc","latest":"v1.0.0"}]}' '{"packages":[{"id":"github.com/t/x","latest":"--upload-pack=x"}]}'; do
@@ -1338,7 +1534,7 @@ if [ "$windows" = 0 ]; then
 fi
 kill $server
 trap 'rm -rf "$work"' EXIT
-unset XL_DOCS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+unset XL_DOCS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
 XL_REGISTRY=$nowhere
 
 # --- xl task: the [scripts] of xlang.toml ------------------------------------------------------------------------------------------

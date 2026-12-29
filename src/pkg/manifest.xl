@@ -5,6 +5,7 @@
 // `[dependencies]` and the keys `name`, `root` and `edition` of `[package]` are interpreted; other tables and keys (`[package]
 // description`, `[fmt]`) are carried as text.
 from "std" import String, Vec, Option, Result, split, format, fsReadAllString, files
+from "std/testing" import assert
 from "../core/problem" import Problem, Done, done, fail
 from "../core/store" import writeAtomic
 from "../core/tag" import valid as validTag
@@ -17,10 +18,12 @@ from "../core/scan" import Scan, quote
 ///   `branch`   the head of a branch, pinned to a commit by xlang.lock and moved by `xl pkg update`;
 ///   `rev`      one commit, its full hash (40 hex digits for SHA-1, 64 for SHA-256 repositories).
 export class Dep {
-    name: String        // repository path: `github.com/user/repo`
+    name: String        // as written: a repository path, `github.com/user/repo`, or a short name of the package index, `color`
+    repository: String  // the repository path `name` stands for; empty for a short name nobody looked up yet (`Manifest.learn`)
+    key: String         // `name` as the line has it, with its quotes; empty for an entry that is not in the file
     kind: String        // `version`, `tag`, `branch` or `rev`; empty for a `path` dependency
     ref: String         // the value of that key
-    source: String      // git URL or directory replacing `https://<name>.git`; empty for the default
+    source: String      // git URL or directory replacing `https://<repository>.git`; empty for the default
     path: String        // a directory used in place; empty for a git dependency
     line: usize         // index of its line in the file
     comment: String     // the trailing comment of that line
@@ -29,25 +32,21 @@ export class Dep {
         self.line = 0
     }
 
-    fn init(self, name: *String, version: *String) {
-        self.name = name.clone()
-        self.kind = String("version")
-        self.ref = version.clone()
-        self.line = 0
-    }
-
     fn onDisk(self) -> bool { return self.path.length() > 0 }
 
     fn latest(self) -> bool { return self.kind.equals("version") && self.ref.equals("latest") }
+
+    /// The release tag it asks for; empty for `latest`, a tag, a branch and a commit.
+    fn release(self) -> String { return self.kind.equals("version") && !self.latest() ? self.ref.clone() : String() }
 
     /// The reference for messages: `v1.2.0`, `branch main`, `rev 3f1c…`.
     fn want(self) -> String {
         return self.kind.equals("version") ? self.ref.clone() : format("{} {}", &self.kind, &self.ref)
     }
 
-    /// The git URL to clone: `source`, or `https://<name>.git`.
+    /// The git URL to clone: `source`, or `https://<repository>.git`.
     fn url(self) -> String {
-        return self.source.length() > 0 ? self.source.clone() : format("https://{}.git", &self.name)
+        return self.source.length() > 0 ? self.source.clone() : format("https://{}.git", &self.repository)
     }
 
     /// The value as written in the manifest: `"v1.2.0"`, or an inline table for any other reference or a `source`.
@@ -67,6 +66,8 @@ export class Dep {
     fn clone(self) -> Dep {
         local d = Dep()
         d.name = self.name.clone()
+        d.repository = self.repository.clone()
+        d.key = self.key.clone()
         d.kind = self.kind.clone()
         d.ref = self.ref.clone()
         d.source = self.source.clone()
@@ -118,6 +119,26 @@ export fn checkName(name: *String) -> Done {
     return done()
 }
 
+/// Whether `s` has the form of a short name: 2 to 40 small letters, digits and single hyphens, a letter first, and not `std`, which is
+/// the stdlib. A repository path never has it, because its host has a dot.
+export fn isShortName(s: *String) -> bool {
+    if s.length() < 2 || s.length() > 40 || s.at(0) < b'a' || s.at(0) > b'z' || s.endsWith("-") || s.contains("--") || s.equals("std") { return false }
+    for c in s.asStr() { if !((c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'-') { return false } }
+    return true
+}
+
+@test fn aShortNameHasOneForm() {
+    for good in ["color", "xl-color", "h2", "a1-b2-c3", "std-more"] { assert!(isShortName(&String(*good))) }
+    for bad in ["", "a", "Color", "2d", "-a", "a-", "a--b", "a_b", "a.b", "github.com/a/b", "a b", "a@b", "../a", "std"] { assert!(!isShortName(&String(*bad))) }
+    assert!(isShortName(&String(40 as usize, b'a')) && !isShortName(&String(41 as usize, b'a')))
+}
+
+/// E0740 when `name` is neither a short name nor a repository path.
+export fn checkEither(name: *String) -> Done {
+    if isShortName(name) || checkName(name).isOk() { return done() }
+    return fail<bool>("E0740", format("`{}` is neither a repository path nor a short name", name), String("write it as host.tld/user/repo, e.g. github.com/user/repo, or as a name of the package index, e.g. xl-http"))
+}
+
 /// A version written in a manifest: a release tag, or `latest` where `allowLatest` (project manifests only). E0742 otherwise.
 export fn checkVersion(name: *String, version: *String, allowLatest: bool) -> Done {
     if version.equals("latest") && allowLatest { return done() }
@@ -128,10 +149,17 @@ export fn checkVersion(name: *String, version: *String, allowLatest: bool) -> Do
     return done()
 }
 
+/// A short name and the repository it was found to stand for.
+class Meaning {
+    name: String
+    repository: String
+}
+
 export class Manifest {
     file: String           // path of xlang.toml
     lines: Vec<String>
     deps: Vec<Dep>
+    meanings: Vec<Meaning> // what `learn` was told; the file does not hold it, so it outlives an edit here
     name: String           // `[package] name` when it is a repository path, which the package's own files import it by; else empty
     sourceRoot: String     // `[package] root`: where the package's imports resolve, relative to the manifest; empty for its directory
     edition: String        // `[package] edition`: the language edition of the package's modules; empty when it names none
@@ -147,10 +175,51 @@ export class Manifest {
     /// The project root: the directory of the manifest.
     fn root(self) -> String { return parent(&self.file) }
 
-    /// The index of the dependency `name` in `deps`, or -1.
+    /// The index of the dependency written as `name` in `deps`, or -1.
     fn find(self, name: *String) -> i64 {
         for d, i in self.deps { if d.name.equals(name) { return i as i64 } }
         return -1
+    }
+
+    /// The index of the dependency on `repository`, in whichever form it is written, or -1.
+    fn holding(self, repository: *String) -> i64 {
+        if repository.length() == 0 { return -1 }
+        for d, i in self.deps { if d.repository.equals(repository) { return i as i64 } }
+        return -1
+    }
+
+    /// Takes `repository` as what the short name `name` stands for.
+    fn learn(self, name: *String, repository: *String) {
+        for d in self.deps { if d.name.equals(name) { d.repository = repository.clone() } }
+        for o in self.meanings {
+            if o.name.equals(name) {
+                o.repository = repository.clone()
+                return
+            }
+        }
+        local o = Meaning()
+        o.name = name.clone()
+        o.repository = repository.clone()
+        self.meanings.push(o)
+    }
+
+    /// The repository the name `name` of an entry stands for, or an empty String.
+    fn repositoryOf(self, name: *String) -> String {
+        if !isShortName(name) { return name.clone() }
+        for o in self.meanings { if o.name.equals(name) { return o.repository.clone() } }
+        return String()
+    }
+
+    /// E0740 when two entries are one repository, as far as their short names were looked up.
+    fn distinct(self) -> Done {
+        for d, i in self.deps {
+            local first = self.holding(&d.repository)
+            if first < 0 || first as usize == i { continue }
+            local other = self.deps.get(first as usize)
+            return fail<bool>("E0740", format("{}:{}: `{}` is the same repository as `{}` in line {}: {}", &self.file, d.line + 1, &d.name, &other.name, other.line + 1, &d.repository),
+                String("delete one of the two lines; a package listed by its short name can be imported by its repository too"))
+        }
+        return done()
     }
 
     /// The directory the package's imports resolve in: the manifest's directory joined with `[package] root`.
@@ -215,7 +284,12 @@ export class Manifest {
             if !inDeps { continue }
             self.last = i as i64
             local d = self.entry(&s, i)?
-            checkName(&d.name)?
+            checkEither(&d.name)?
+            if isShortName(&d.name) && (d.onDisk() || d.source.length() > 0) {
+                return fail<bool>("E0740", format("{}:{}: the short name `{}` has a `{}`", &self.file, i + 1, &d.name, d.onDisk() ? "path" : "source"),
+                    String("a short name is always the package of the index; write the repository in its place, \"github.com/user/repo\""))
+            }
+            d.repository = self.repositoryOf(&d.name)
             if !d.onDisk() { checkRef(&d, project)? }
             if self.find(&d.name) >= 0 { return self.bad<bool>(i, String("is listed twice")) }
             self.deps.push(d)
@@ -228,14 +302,17 @@ export class Manifest {
         return fail<T>("E0740", format("{}:{}: `{}` {}", &self.file, line + 1, text, &what), String("see https://hasirciogluhq.github.io/xlang-docs/xl/packages/"))
     }
 
-    /// One `"name" = value` line.
+    /// One `"name" = value` or `name = value` line.
     fn entry(self, s: *Scan, line: usize) -> Result<Dep, Problem> {
         local d = Dep()
         d.line = line
+        s.blank()
+        local start = s.at
         switch s.key() {
             case Option.Some(k) { d.name = k.clone() }
             case Option.None { return self.bad<Dep>(line, String("has no key")) }
         }
+        d.key = s.text.slice(start, s.at - start)
         if !s.eat(61) { return self.bad<Dep>(line, String("has no `=`")) }
         s.blank()
         if s.peek() == b'"' || s.peek() == b'\'' {
@@ -286,19 +363,28 @@ export class Manifest {
         return Result.Ok(d)
     }
 
-    /// Adds `d` or replaces the entry of the same name (an existing `source` is kept when `d` has none).
-    fn put(self, d: *Dep) {
+    /// The index of the entry `d` would replace: the one of the same name, else the one on the same repository; -1 when there is none.
+    fn placeOf(self, d: *Dep) -> i64 {
         local at = self.find(&d.name)
+        return at >= 0 ? at : self.holding(&d.repository)
+    }
+
+    /// Adds `d` or replaces the entry it is about, whose key stays as it is written (an existing `source` is kept when `d` has none).
+    fn put(self, d: *Dep) {
+        local at = self.placeOf(d)
         local entry = d.clone()
+        if isShortName(&d.name) && d.repository.length() > 0 { self.learn(&d.name, &d.repository) }
         if at >= 0 {
             local old = self.deps.get(at as usize)
             if entry.source.length() == 0 && !entry.onDisk() { entry.source = old.source.clone() }
+            entry.key = old.key.clone()
             entry.comment = old.comment.clone()
             entry.line = old.line
+        } else {
+            entry.key = isShortName(&entry.name) ? entry.name.clone() : quote(&entry.name)
         }
-        local key = quote(&entry.name)
         local value = entry.value()
-        local text = format("{} = {}{}", &key, &value, &entry.comment)
+        local text = format("{} = {}{}", &entry.key, &value, &entry.comment)
         if at >= 0 {
             self.lines.set(entry.line, text)
         } else {
@@ -337,6 +423,67 @@ export class Manifest {
         return writeAtomic(&self.file, &text)
     }
 }
+
+#if test
+define COLOR = "github.com/t/color"
+
+/// The manifest whose `[dependencies]` are `text`, or the message of its problem.
+fn parsed(text: str) -> Result<Manifest, String> {
+    local m = Manifest(&String("xlang.toml"))
+    m.lines = split(text, "\n")
+    m.lines.insert(0, String("[dependencies]"))
+    switch m.parse(true) {
+        case Result.Ok(_) { return Result.Ok(m) }
+        case Result.Err(p) { return Result.Err(p.message.clone()) }
+    }
+}
+
+/// An entry as the command line gives it.
+fn given(name: str, repository: str, ref: str) -> Dep {
+    local d = Dep()
+    d.name = String(name)
+    d.repository = String(repository)
+    d.kind = String("version")
+    d.ref = String(ref)
+    return d
+}
+
+@test fn aNameIsReadBareAndQuoted() {
+    local m = parsed("color = \"v1.0.0\"\n\"tint\" = { version = \"v2.0.0\" }\n\"github.com/a/b\" = \"latest\"").unwrap()
+    assert!(m.deps.length() == 3 && m.deps.get(0).name.equals("color") && m.deps.get(1).name.equals("tint") && m.deps.get(1).ref.equals("v2.0.0"))
+    assert!(m.deps.get(0).repository.length() == 0 && m.deps.get(2).repository.equals("github.com/a/b"))
+}
+
+@test fn anEditKeepsTheNameAsItIsWritten() {
+    local m = parsed("color = \"v1.0.0\" # why\n\"tint\" = \"v1.0.0\"\n\"github.com/t/hue\" = \"v1.0.0\"").unwrap()
+    m.learn(&String("color"), &String(COLOR))
+    m.put(&given(COLOR, COLOR, "v1.1.0"))
+    m.put(&given("tint", "github.com/t/tint", "v1.1.0"))
+    m.put(&given("hue", "github.com/t/hue", "v1.1.0"))
+    m.put(&given("new", "github.com/t/new", "v1.0.0"))
+    assert!(m.text().equals("[dependencies]\ncolor = \"v1.1.0\" # why\n\"tint\" = \"v1.1.0\"\n\"github.com/t/hue\" = \"v1.1.0\"\nnew = \"v1.0.0\"\n"))
+    assert!(m.deps.get(0).repository.equals(COLOR) && m.deps.get(3).repository.equals("github.com/t/new"))
+}
+
+@test fn oneRepositoryUnderTwoNamesIsRefused() {
+    local m = parsed("color = \"v1.0.0\"\n\"github.com/t/color\" = \"v1.0.0\"").unwrap()
+    assert!(m.distinct().isOk())
+    m.learn(&String("color"), &String(COLOR))
+    switch m.distinct() {
+        case Result.Ok(_) { assert!(false) }
+        case Result.Err(p) { assert!(p.code.equals("E0740") && p.message.equals("xlang.toml:3: `github.com/t/color` is the same repository as `color` in line 2: github.com/t/color")) }
+    }
+}
+
+@test fn aShortNameHasNoPathAndNoSource() {
+    for bad in ["color = { path = \"../c\" }", "color = { version = \"v1.0.0\", source = \"../c\" }"] {
+        switch parsed(*bad) {
+            case Result.Ok(_) { assert!(false) }
+            case Result.Err(why) { assert!(why.startsWith("xlang.toml:2: the short name `color` has a `")) }
+        }
+    }
+}
+#endif
 
 /// Reads the manifest at `path` (an empty one when the file does not exist). `project` allows `latest`.
 export fn load(path: *String, project: bool) -> Result<Manifest, Problem> {

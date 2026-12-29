@@ -6,7 +6,7 @@
 from "std" import String, Vec, Option, Result, eprintln, print, format, files, stdin
 from "std/testing" import assert
 from "../core/problem" import Problem, Done, done, fail
-from "index" import Registry, IndexError, Named, Handover, Risk, indexProblem
+from "index" import Registry, IndexError, Named, Risk, indexProblem
 
 /// What the index said about a version in this run.
 class Known {
@@ -27,22 +27,47 @@ export class Guard {
         self.away = self.registry.isOff()
     }
 
-    /// What the short name `name` stands for (`Registry.named`). `adding` is set when its package is about to be used: then a name
-    /// that changed hands is confirmed first.
-    fn named(self, name: *String, version: *String, adding: bool) -> Result<Named, Problem> {
+    /// What the short name `name` stands for (`Registry.named`), for somebody who only looks.
+    fn named(self, name: *String, version: *String) -> Result<Named, Problem> {
+        if self.registry.isOff() {
+            return fail<Named>("E0745", format("the short name `{}` needs the package index, and XL_REGISTRY is off", name), String("write the repository in its place: github.com/user/repo"))
+        }
         switch self.registry.named(name, version) {
             case Result.Err(e) { return Result.Err(indexProblem(&e, &format("the name `{}`", name))) }
-            case Result.Ok(found) {
-                if adding {
-                    switch *&found.handover {
-                        case Option.Some(h) { confirmed(name, &h, self.yes)? }
-                        case Option.None { }
-                    }
-                    self.learn(&found.package, &found.version, &found.commit, &found.risks)
+            case Result.Ok(found) { return Result.Ok(found) }
+        }
+    }
+
+    /// What `name` stands for, when that package is about to be used. `had` is the repository xlang.lock has for the name, or empty.
+    /// The person is asked when the name stands for another one now, or without a lock when it changed hands a short time ago.
+    fn chosen(self, name: *String, version: *String, had: *String) -> Result<Named, Problem> {
+        local found = self.named(name, version)?
+        if had.length() == 0 {
+            switch *&found.handover {
+                case Option.Some(h) {
+                    self.confirm(&h.now, format("the name `{}` went from {} to {} within the last 30 days", name, &h.before, &h.now), String("name the repository you mean"))?
                 }
-                return Result.Ok(found)
+                case Option.None { }
+            }
+        } else if !had.equalsIgnoreCase(found.package.asStr()) {
+            self.confirm(&found.package, format("the name `{}` stands for {} now, but xlang.lock has {}", name, &found.package, had), format("write \"{}\" in xlang.toml to stay with it", had))?
+        }
+        self.learn(&found.package, &found.version, &found.commit, &found.risks)
+        return Result.Ok(found)
+    }
+
+    /// Goes on when the person agrees to `package`, although `moved` happened to its name, or said so with `--yes`; E0746 otherwise.
+    fn confirm(self, package: *String, moved: String, other: String) -> Done {
+        eprintln("warning: {}", &moved)
+        if self.yes { return done() }
+        if files.isTerminal(0) {
+            print("use {}? [y/N]: ", package)
+            switch stdin().readLine() {
+                case Option.Some(answer) { if answer.equalsIgnoreCase("y") || answer.equalsIgnoreCase("yes") { return done() } }
+                case Option.None { }
             }
         }
+        return fail<bool>("E0746", moved, format("add `--yes` when you want {}, or {}", package, &other))
     }
 
     /// The commit the index has for `version` of `package`, or an empty String when it does not know it or cannot be asked. The known
@@ -101,18 +126,3 @@ export fn riskText(r: *Risk) -> String {
     assert!(riskText(&r).equals("X-1 (possible, in zlib): bad"))
 }
 #endif
-
-/// Goes on when the person agrees that `name` stands for another package now, or said so with `--yes`; E0746 otherwise.
-fn confirmed(name: *String, h: *Handover, yes: bool) -> Done {
-    local moved = format("the name `{}` went from {} to {} within the last 30 days", name, &h.before, &h.now)
-    eprintln("warning: {}", &moved)
-    if yes { return done() }
-    if files.isTerminal(0) {
-        print("use {}? [y/N]: ", &h.now)
-        switch stdin().readLine() {
-            case Option.Some(answer) { if answer.equalsIgnoreCase("y") || answer.equalsIgnoreCase("yes") { return done() } }
-            case Option.None { }
-        }
-    }
-    return fail<bool>("E0746", moved, format("add `--yes` when you want {}, or name the repository you mean", &h.now))
-}

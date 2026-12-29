@@ -113,7 +113,7 @@ const FLAGS: [Flag; 37] = [
     Flag { of: ",search,", name: "--keyword", help: "only packages with this keyword" },
     Flag { of: ",search,", name: "--sort", help: "relevance, dependents, updated, added, name" },
     Flag { of: ",docs,", name: "--page", help: "print a page as Markdown" },
-    Flag { of: ",install,pkg add,pkg install,", name: "--yes", help: "take a name that changed hands without asking" },
+    Flag { of: ",install,pkg add,pkg install,pkg update,pkg remove,", name: "--yes", help: "take a name that changed hands without asking" },
     Flag { of: ",test,", name: "--exclude", help: "skip the files a pattern selects" },
     Flag { of: ",test,", name: "--jobs", help: "files at once" },
     Flag { of: ",test,", name: "--quiet", help: "the output of failures only" },

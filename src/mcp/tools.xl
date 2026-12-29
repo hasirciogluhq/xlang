@@ -205,7 +205,7 @@ export fn callTool(name: *String, args: Json) -> Result<String, Problem> {
         return Result.Ok(format("{}install: {}\n{}", &note, &installCommand(&p), &p.raw))
     }
     if name.equals("resolve_name") {
-        local found = guard.named(&args.get("name").string(), &version, false)?
+        local found = guard.named(&args.get("name").string(), &version)?
         return Result.Ok(found.raw.clone())
     }
     local package = open(&args.get("package").string(), &version, &guard)?
