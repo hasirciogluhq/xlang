@@ -142,7 +142,7 @@ export fn sysrootMain(args: *Vec<String>) -> i32 {
     local cmd = args.get(0)
     if cmd.equals("install") { return finish(install(&rest)) }
     if !rest.isEmpty() { return finish(fail<bool>("E0740", format("unexpected argument `{}`", rest.get(0)), String("see `xl sysroot help`"))) }
-    if cmd.equals("list") || cmd.equals("ls") { return finish(list()) }
-    if cmd.equals("remove") || cmd.equals("rm") { return finish(remove()) }
+    if cmd.equals("list") { return finish(list()) }
+    if cmd.equals("remove") { return finish(remove()) }
     return finish(fail<bool>("E0740", format("unknown command `xl sysroot {}`", cmd), String("see `xl sysroot help`")))
 }

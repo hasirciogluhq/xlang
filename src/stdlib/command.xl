@@ -143,11 +143,11 @@ export fn stdMain(args: *Vec<String>) -> i32 {
     local rest: Vec<String> = Vec<String>()
     for a, i in args { if i > 0 { rest.push(a.clone()) } }
     local cmd = args.get(0)
-    if cmd.equals("install") || cmd.equals("i") { return finish(install(&rest)) }
-    if cmd.equals("update") || cmd.equals("up") { return finish(update()) }
-    if cmd.equals("list") || cmd.equals("ls") { return finish(list()) }
+    if cmd.equals("install") { return finish(install(&rest)) }
+    if cmd.equals("update") { return finish(update()) }
+    if cmd.equals("list") { return finish(list()) }
     if cmd.equals("use") { return finish(use(&rest)) }
-    if cmd.equals("remove") || cmd.equals("rm") { return finish(remove(&rest)) }
+    if cmd.equals("remove") { return finish(remove(&rest)) }
     if cmd.equals("clean") { return finish(clean()) }
     return finish(fail<bool>("E0740", format("unknown command `xl std {}`", cmd), String("see `xl std help`")))
 }
