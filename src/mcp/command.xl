@@ -14,7 +14,7 @@ fn usage() {
     println("")
     println("Tell the agent to start it, for example:")
     println("  claude mcp add xlang -- xl mcp")
-    println("  {{\"mcpServers\": {{\"xlang\": {{\"command\": \"xl\", \"args\": [\"mcp\"]}}}}}}")
+    println("  {\"mcpServers\": {\"xlang\": {\"command\": \"xl\", \"args\": [\"mcp\"]}}}")
 }
 
 export fn mcpMain(args: *Vec<String>) -> i32 {
