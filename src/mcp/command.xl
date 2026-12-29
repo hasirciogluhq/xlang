@@ -1,0 +1,44 @@
+// `xl mcp`: a Model Context Protocol server on stdin and stdout, for AI agents (xlang-docs/compiler/cli.md "xl mcp"). One JSON-RPC
+// message per line (https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio); it ends when stdin does. stdout
+// carries nothing but messages: whatever else xl has to say goes to stderr.
+from "std" import String, Vec, Option, Stream, println, stdin, format
+from "../core/options" import asksHelp
+from "../core/problem" import fail, finish
+from "protocol" import Server
+
+fn usage() {
+    println("usage: xl mcp")
+    println("")
+    println("Serves the documentation and the package index to an AI agent over the Model Context Protocol, on stdin and stdout. It only")
+    println("reads: search_docs, read_doc, search_packages, get_package, resolve_name, list_files, read_file.")
+    println("")
+    println("Tell the agent to start it, for example:")
+    println("  claude mcp add xlang -- xl mcp")
+    println("  {{\"mcpServers\": {{\"xlang\": {{\"command\": \"xl\", \"args\": [\"mcp\"]}}}}}}")
+}
+
+export fn mcpMain(args: *Vec<String>) -> i32 {
+    if asksHelp(args) {
+        usage()
+        return 0
+    }
+    if !args.isEmpty() { return finish(fail<bool>("E0740", format("unexpected argument `{}`", args.get(0)), String("see `xl mcp --help`"))) }
+    local server = Server()
+    local out = Stream(1, false)
+    while true {
+        switch stdin().readLine() {
+            case Option.None { return 0 }
+            case Option.Some(line) {
+                switch server.answer(&line) {
+                    case Option.Some(text) {
+                        text.push(b'\n')
+                        // The client is gone when it cannot be written to.
+                        if !out.write(&text) { return 0 }
+                    }
+                    case Option.None { }
+                }
+            }
+        }
+    }
+    return 0
+}
