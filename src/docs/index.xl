@@ -1,0 +1,149 @@
+// The documentation site: the one entry to its search index and its pages, which it publishes as Markdown.
+//
+// Both are kept below `$XLANG_HOME/cache/docs/<site>/` for a day. A copy that is older is fetched again, and used as it is when the
+// site cannot be reached. `$XL_DOCS` names another site, such as a local build of the documentation.
+from "std" import String, Vec, Option, Result, eprintln, format, files, fsReadAllString, fsStat, sysClockSeconds, utf8Valid
+from "std/testing" import assert
+from "../core/host" import join, joinS, variable, xlangHome
+from "../core/problem" import Problem, fail
+from "../core/release" import sha256Hex
+from "../core/store" import writeAtomic
+from "../core/text" import percentEncoded
+from "../download/fetch" import fetchAnswer
+from "../download/rules" import errorText
+from "search" import Hit, find, pageOf, readIndex, wordsOf
+
+export { Hit } from "search"
+
+define ADDRESS = "https://hasirciogluhq.github.io/xlang-docs"
+define INDEX = "/search-index.json"
+define MAX_INDEX = 67108864          // 64 MiB
+define FRESH_SECONDS = 86400
+
+export class Docs {
+    site: String                     // without a slash at its end
+
+    fn init(self) {
+        self.site = variable("XL_DOCS")
+        if self.site.length() == 0 { self.site = String(ADDRESS) }
+        while self.site.endsWith("/") { self.site = self.site.slice(0, self.site.length() - 1) }
+    }
+
+    /// The pages that fit all words of `query`, best first. E0740 for a query without a word.
+    fn search(self, query: *String) -> Result<Vec<Hit>, Problem> {
+        local words = wordsOf(query)
+        if words.isEmpty() { return fail<Vec<Hit>>("E0740", String("the search has no word"), String("xl docs class drop")) }
+        local text = self.index()?
+        return Result.Ok(find(readIndex(&text).unwrap(), &words))
+    }
+
+    /// The Markdown of the page at `address`: as a hit has it (`/language/classes/`), as a full URL of the site, or the address of the
+    /// Markdown itself (`/xlang.md`).
+    fn page(self, address: *String) -> Result<String, Problem> {
+        local path = pathOf(address, &self.site)
+        if !isPlain(&path) { return fail<String>("E0740", format("`{}` is no address of a page", address), String("take one from `xl docs <words>`, e.g. /language/classes/")) }
+        if !path.endsWith(".md") {
+            local text = self.index()?
+            local found = markdownOf(&text, &path)
+            if !isPlain(&found) { return fail<String>("E0745", format("the documentation has no page {}", &path), String("search it with `xl docs <words>`")) }
+            path = found
+        }
+        return self.kept(&path)
+    }
+
+    /// The URL of `hit`.
+    fn urlOf(self, hit: *Hit) -> String {
+        return format("{}{}{}{}", &self.site, &hit.address, hit.anchor.length() > 0 ? "#" : "", &hit.anchor)
+    }
+
+    /// The text of the search index, which `readIndex` can read.
+    fn index(self) -> Result<String, Problem> { return self.kept(&String(INDEX)) }
+
+    /// The file at `path` of the site, from the cache or fetched.
+    fn kept(self, path: *String) -> Result<String, Problem> {
+        local home = xlangHome()
+        local dir = joinS(&join(&home, "cache/docs"), &sha256Hex(&self.site).slice(0, 12))
+        // The name of a page can hold anything, its hash cannot.
+        local file = joinS(&dir, &sha256Hex(path))
+        local stat = fsStat(file.cstr())
+        local age = sysClockSeconds() - stat.mtimeSec
+        if stat.ok && age >= 0 && age < FRESH_SECONDS {
+            local text = fsReadAllString(file.cstr())
+            if isUsable(path, &text) { return Result.Ok(text) }
+        }
+        local why = String()
+        switch fetchAnswer(&format("{}{}", &self.site, &percentEncoded(path, "/")), MAX_INDEX) {
+            case Result.Err(e) { why = errorText(&e) }
+            case Result.Ok(answer) {
+                if answer.status == 200 && isUsable(path, &answer.body) {
+                    // A cache that cannot be written only makes the next call ask again.
+                    if files.makeDirAll(&dir) { local isWritten = writeAtomic(&file, &answer.body).isOk() }
+                    return Result.Ok(answer.body.clone())
+                }
+                if answer.status == 404 && !path.equals(INDEX) {
+                    return fail<String>("E0745", format("the documentation has no page {}", path), String("search it with `xl docs <words>`"))
+                }
+                why = answer.status == 200 ? String("its answer cannot be read by this xl") : format("HTTP {}", answer.status as u32)
+            }
+        }
+        if stat.ok {
+            local text = fsReadAllString(file.cstr())
+            if isUsable(path, &text) {
+                eprintln("note: the documentation could not be fetched ({}); this is an older copy", &why)
+                return Result.Ok(text)
+            }
+        }
+        return fail<String>("E0745", format("could not fetch {}{}: {}", &self.site, path, &why), String("check the network and $XL_DOCS"))
+    }
+}
+
+/// Whether `text` is what `path` has to give: an index is read as one, a page is some text in UTF-8.
+fn isUsable(path: *String, text: *String) -> bool {
+    return path.equals(INDEX) ? readIndex(text).isSome() : text.length() > 0 && utf8Valid(text)
+}
+
+/// `address` as a path of `site`: without the site, a query and an anchor, with a slash in front.
+fn pathOf(address: *String, site: *String) -> String {
+    local path = address.startsWith(site.asStr()) ? address.slice(site.length(), address.length() - site.length()) : address.clone()
+    for end in ["#", "?"] {
+        local at = path.find(*end)
+        if at >= 0 { path = path.slice(0, at as usize) }
+    }
+    return path.startsWith("/") ? path : format("/{}", &path)
+}
+
+@test fn anAddressIsTakenInEachOfItsForms() {
+    local site = String("https://a.test/docs")
+    for form in ["/language/classes/", "language/classes/", "https://a.test/docs/language/classes/#drop", "/language/classes/?q=1#x"] {
+        assert!(pathOf(&String(*form), &site).equals("/language/classes/"))
+    }
+    assert!(pathOf(&String("https://a.test/docs"), &site).equals("/"))
+}
+
+/// Whether `path` stays on the site: a path from its root, without `..`, an empty part or a control character.
+fn isPlain(path: *String) -> bool {
+    if !path.startsWith("/") || path.contains("..") || path.contains("//") || path.contains("\\") || path.contains(":") { return false }
+    for c in path.asStr() { if c < 0x20 || c == 0x7f { return false } }
+    return true
+}
+
+@test fn aPathLeavesTheSiteByNoForm() {
+    assert!(isPlain(&String("/")) && isPlain(&String("/xlang.md")) && isPlain(&String("/a b/")))
+    for bad in ["", "a", "/../x", "//b.test/x", "/a\\b", "/https://b.test", "/a\nb"] { assert!(!isPlain(&String(*bad))) }
+}
+
+/// The address of the Markdown of the page at `path` in the index `text`; empty when there is no such page.
+fn markdownOf(text: *String, path: *String) -> String {
+    local bare = path.endsWith("/") ? path.clone() : format("{}/", path)
+    for p in readIndex(text).unwrap().items() {
+        local page = pageOf(p)
+        if page.address.equals(path) || page.address.equals(&bare) { return page.markdown.clone() }
+    }
+    return String()
+}
+
+@test fn aPageIsFoundWithAndWithoutItsLastSlash() {
+    local text = String("{\"version\":1,\"pages\":[{\"url\":\"/\",\"markdown\":\"/index.md\"},{\"url\":\"/a/\",\"markdown\":\"/a.md\"}]}")
+    assert!(markdownOf(&text, &String("/a")).equals("/a.md") && markdownOf(&text, &String("/a/")).equals("/a.md"))
+    assert!(markdownOf(&text, &String("/")).equals("/index.md") && markdownOf(&text, &String("/b/")).length() == 0)
+}

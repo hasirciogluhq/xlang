@@ -1,0 +1,56 @@
+// Text on its way to a place that gives some bytes a meaning: a terminal, a path, a URL.
+from "std" import String, format
+from "std/testing" import assert
+
+/// `text` for one line of a terminal: every control character becomes a space, so text from a server can neither move the cursor nor
+/// start a line of its own (C0, DEL and the C1 set, which UTF-8 writes as C2 80 to C2 9F; ECMA-48,
+/// https://ecma-international.org/publications-and-standards/standards/ecma-48/).
+export fn oneLine(text: *String) -> String {
+    local out = String()
+    out.reserve(text.length())
+    local at: usize = 0
+    while at < text.length() {
+        local c = text.at(at)
+        if c == 0xc2 && at + 1 < text.length() && text.at(at + 1) < 0xa0 {
+            out.push(b' ')
+            at += 2
+            continue
+        }
+        out.push(c < 0x20 || c == 0x7f ? b' ' : c)
+        at++
+    }
+    return out
+}
+
+@test fn oneLineTakesTheControlCharactersOut() {
+    assert!(oneLine(&String("a\x1b[2Jb\r\nc\x7f")).equals("a [2Jb  c "))
+    assert!(oneLine(&String("\xc2\x9b31mred")).equals(" 31mred"))
+    assert!(oneLine(&String("\xc3\xbc \xc2\xa9")).equals("\xc3\xbc \xc2\xa9"))
+    assert!(oneLine(&String()).length() == 0)
+}
+
+/// `text` with every byte but ASCII letters, digits, `-._~` and those of `keep` as `%XX` (RFC 3986 section 2.1,
+/// https://www.rfc-editor.org/rfc/rfc3986#section-2.1).
+export fn percentEncoded(text: *String, keep: str) -> String {
+    local out = String()
+    for c in text.asStr() {
+        local plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
+            || c == b'-' || c == b'.' || c == b'_' || c == b'~'
+        for k in keep { if k == c { plain = true } }
+        if plain { out.push(c) } else { out.append(format("%{:02X}", c as u32)) }
+    }
+    return out
+}
+
+@test fn percentEncodedKeepsWhatIsAllowed() {
+    assert!(percentEncoded(&String(), "").length() == 0)
+    assert!(percentEncoded(&String("v1.2.0-rc.1+b_~"), "+").equals("v1.2.0-rc.1+b_~"))
+    assert!(percentEncoded(&String("git.sr.ht/~u/r"), "/").equals("git.sr.ht/~u/r"))
+}
+
+@test fn percentEncodedWritesTheRestAsHex() {
+    assert!(percentEncoded(&String("release/1"), "").equals("release%2F1"))
+    assert!(percentEncoded(&String("a b+c&d=#"), "").equals("a%20b%2Bc%26d%3D%23"))
+    assert!(percentEncoded(&String("a<b>:\"|\\?*%\n"), "/").equals("a%3Cb%3E%3A%22%7C%5C%3F%2A%25%0A"))
+    assert!(percentEncoded(&String("\xc3\xbc"), "").equals("%C3%BC"))
+}

@@ -1,0 +1,116 @@
+// `xl docs`: the documentation in the terminal (xlang-docs/compiler/cli.md "xl docs").
+//
+//   docs <words> [--limit N] [--json]   the pages that fit all words, best first
+//   docs --page <address>               one page as Markdown
+from "std" import String, Vec, Option, Result, JsonWriter, print, println, format
+from "../core/options" import Words, asksHelp
+from "../core/problem" import Done, done, fail, finish
+from "index" import Docs, Hit
+
+export define MOST_HITS = 50
+
+/// `{"total": n, "hits": [...]}` with the first `limit` of `hits`.
+export fn hitsJson(docs: *Docs, hits: *Vec<Hit>, limit: usize) -> String {
+    local w = JsonWriter()
+    w.beginObject()
+    w.key("total")
+    w.valueInt(hits.length() as i64)
+    w.key("hits")
+    w.beginArray()
+    for h, i in hits {
+        if i == limit { break }
+        w.beginObject()
+        w.key("page")
+        w.valueString(&h.address)
+        w.key("title")
+        w.valueString(&h.title)
+        w.key("tab")
+        w.valueString(&h.tab)
+        w.key("heading")
+        w.valueString(&h.heading)
+        w.key("excerpt")
+        w.valueString(&h.excerpt)
+        w.key("url")
+        w.valueString(&docs.urlOf(h))
+        w.endObject()
+    }
+    w.endArray()
+    w.endObject()
+    return w.out.clone()
+}
+
+fn run(args: *Vec<String>) -> Done {
+    local limit: usize = 10
+    local json = false
+    local query = String()
+    local page = String()
+    local words = Words(args)
+    while words.next() {
+        switch words.number("--limit", MOST_HITS)? {
+            case Option.Some(n) {
+                limit = n
+                continue
+            }
+            case Option.None { }
+        }
+        switch words.value("--page")? {
+            case Option.Some(address) {
+                page = address.clone()
+                continue
+            }
+            case Option.None { }
+        }
+        if words.word.equals("--json") {
+            json = true
+            continue
+        }
+        if words.word.startsWith("--") { return words.unexpected<bool>("docs") }
+        query.append(&words.word)
+        query.push(b' ')
+    }
+    local docs = Docs()
+    if page.length() > 0 {
+        if query.length() > 0 || json { return fail<bool>("E0740", String("--page stands alone"), String("xl docs --page /language/classes/")) }
+        local text = docs.page(&page)?
+        print(&text)
+        if !text.endsWith("\n") { println("") }
+        return done()
+    }
+    local hits = docs.search(&query)?
+    if json {
+        println(&hitsJson(&docs, &hits, limit))
+        return done()
+    }
+    if hits.isEmpty() { println("no page has all of these words") }
+    for h, i in hits {
+        if i == limit { break }
+        println("{}{}  ({})", &h.title, &(h.heading.length() > 0 ? format(": {}", &h.heading) : String()), &h.tab)
+        println("    {}", &docs.urlOf(h))
+        if h.excerpt.length() > 0 { println("    {}", &h.excerpt) }
+    }
+    if hits.length() > limit { println("\n{} of {} pages; --limit shows more", limit, hits.length()) }
+    if !hits.isEmpty() { println("\nread one with `xl docs --page {}`", &hits.get(0).address) }
+    return done()
+}
+
+fn usage() {
+    println("usage: xl docs <words> [--limit <n>] [--json]")
+    println("       xl docs --page <address>")
+    println("")
+    println("Searches the documentation of xlang, xl and the standard library. Every word must fit the start of a word of the page.")
+    println("")
+    println("  --limit <n>        at most n pages, up to {} (default: 10)", MOST_HITS)
+    println("  --json             the pages as one JSON object")
+    println("  --page <address>   print a page as Markdown: its address in the results, such as /language/classes/, or its URL")
+    println("")
+    println("What was read is kept in $XLANG_HOME/cache/docs for a day, and longer while there is no network. XL_DOCS=<url> names another")
+    println("site.")
+}
+
+export fn docsMain(args: *Vec<String>) -> i32 {
+    if args.isEmpty() || asksHelp(args) {
+        usage()
+        return args.isEmpty() ? 2 : 0
+    }
+    return finish(run(args))
+}

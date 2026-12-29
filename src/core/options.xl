@@ -1,0 +1,82 @@
+// The options of a command of xl that has values among them: `--limit 5` and `--limit=5`.
+from "std" import String, Vec, Option, Result, format, toI64
+from "std/testing" import assert
+from "problem" import Problem, fail
+
+/// The words of a command line, read once from the first to the last.
+export class Words {
+    args: *Vec<String>
+    at: usize
+    word: String             // the one `next` came to
+
+    fn init(self, args: *Vec<String>) {
+        self.args = args
+        self.at = 0
+    }
+
+    fn next(self) -> bool {
+        if self.at >= self.args.length() { return false }
+        self.word = self.args.get(self.at).clone()
+        self.at++
+        return true
+    }
+
+    /// The value of the option `name` when the word is that option, None when it is another word. E0740 without a value.
+    fn value(self, name: str) -> Result<Option<String>, Problem> {
+        if self.word.equals(name) {
+            if !self.next() { return fail<Option<String>>("E0740", format("{} needs a value", name), String()) }
+            return Result.Ok(Option.Some(self.word.clone()))
+        }
+        local joined = format("{}=", name)
+        if !self.word.startsWith(joined.asStr()) { return Result.Ok(Option.None) }
+        return Result.Ok(Option.Some(self.word.slice(joined.length(), self.word.length() - joined.length())))
+    }
+
+    /// `value` as a whole number from 1 to `most`.
+    fn number(self, name: str, most: i64) -> Result<Option<usize>, Problem> {
+        switch self.value(name)? {
+            case Option.None { return Result.Ok(Option.None) }
+            case Option.Some(text) {
+                local n: i64 = 0
+                if !toI64(&text, &n) || n < 1 || n > most {
+                    return fail<Option<usize>>("E0740", format("{} takes a number from 1 to {}, not `{}`", name, most, &text), String())
+                }
+                return Result.Ok(Option.Some(n as usize))
+            }
+        }
+    }
+
+    /// E0740 for an option that the command `command` does not have.
+    fn unexpected<T>(self, command: str) -> Result<T, Problem> {
+        return fail<T>("E0740", format("unexpected argument `{}`", &self.word), format("see `xl {} --help`", command))
+    }
+}
+
+/// Whether `args` asks for the help of a command.
+export fn asksHelp(args: *Vec<String>) -> bool {
+    return !args.isEmpty() && (args.get(0).equals("--help") || args.get(0).equals("-h"))
+}
+
+#if test
+fn limitOf(line: str) -> i64 {
+    local args = String(line).split(" ")
+    local words = Words(&args)
+    while words.next() {
+        switch words.number("--limit", 100) {
+            case Result.Ok(n) { if n.isSome() { return n.unwrap() as i64 } }
+            case Result.Err(_) { return -1 }
+        }
+    }
+    return 0
+}
+
+@test fn aValueIsTheNextWordOrStandsBehindTheEqualsSign() {
+    assert!(limitOf("a --limit 5 b") == 5 && limitOf("--limit=100") == 100 && limitOf("a --limits=5") == 0)
+}
+
+@test fn aNumberOutsideItsRangeIsRefused() {
+    for line in ["--limit", "--limit=", "--limit 0", "--limit 101", "--limit -1", "--limit five", "--limit 99999999999999999999"] {
+        assert!(limitOf(*line) == -1)
+    }
+}
+#endif
