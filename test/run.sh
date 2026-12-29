@@ -46,7 +46,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The tests own the environment: no installed toolchain, no overrides from the caller.
-unset XLC XLANG_STD XLANG_MIRROR XL_VERBOSE
+unset XLC XLANG_STD XLANG_MIRROR XL_VERBOSE XL_DOCS
+# No test asks the real package index: nothing listens at the discard port of this machine.
+export XL_REGISTRY=http://127.0.0.1:9
 # The packages of xl itself, as scripts/build.sh left them (it clones what is missing): NAME=DIR per line.
 packages=$("$root/scripts/build.sh" --roots)
 export XLANG_HOME
@@ -102,6 +104,12 @@ commit() {
   git -C "$1" commit -q -m "$2"
   git -C "$1" tag "$2"
 }
+
+# --- the inline tests of xl itself ---------------------------------------------------------------------------------------------------
+run "$root/scripts/build.sh" --plain "$xlc" "$std" --test -o "$(native "$work/units$EXE")"
+expect "build the inline tests of src" 0 ""
+run "$work/units$EXE"
+expect "the inline tests of src" 0 ""
 
 # --- the CLI itself -----------------------------------------------------------------------------------------------------------------
 run "$xl" version
@@ -964,6 +972,8 @@ inside "$work" "$xl" new shipped --ci
 expect "new --ci writes a main project" 0 "created executable project"
 out=$(cat "$work/shipped/.github/workflows/ci.yml")
 expect "new --ci tests on GitHub" 0 "xl-ci.yml@ci-v0"
+out=$(cat "$work/shipped/.github/workflows/publish.yml")
+expect "new --ci publishes a release to the package index" 0 "uses: hasirciogluhq/xlang/.github/workflows/xl-publish.yml@main"
 out=$(cat "$work/shipped/.github/workflows/release.yml")
 expect "new --ci releases the program" 0 "entry: src/main.xl"
 out=$(cat "$work/shipped/release-please-config.json")
@@ -1044,6 +1054,289 @@ code=0; [ -z "$out" ] && out="nothing left"
 expect "uninstall and install leave nothing behind" 0 "nothing left"
 run "$xl" uninstall tool
 expect "uninstall of an unknown program is E0740" 1 "E0740"
+
+# --- the package index: xl search, xl pkg info, short names, the commit check ----------------------------------------------------------
+# test/e2e/site.xl serves the files below $site: /api/v1/... is the index, the rest the documentation.
+site="$work/site"
+api="$site/api/v1"
+mkdir -p "$api/packages/github.com/t" "$api/names" "$site/language"
+run "$xlc" "$(native "$root/test/e2e/site.xl")" "${modules[@]}" --import std -DfeatureDefaultAllocator=true -o "$(native "$work/server$EXE")"
+expect "build the test server" 0 ""
+"$work/server$EXE" "$(native "$site")" >"$work/port" &
+server=$!
+trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
+for _ in $(seq 50); do [ -s "$work/port" ] && break; sleep 0.1; done
+address="http://127.0.0.1:$(tr -d '\r\n' <"$work/port")"
+nowhere=$XL_REGISTRY
+export XL_REGISTRY=$address
+
+# github.com/t/color is a real repository: git goes to the local one for its address.
+mkdir -p "$repos/color/src"
+git -C "$repos/color" init -q
+printf '[package]\nroot = "src"\n' >"$repos/color/xlang.toml"
+printf 'export fn red() -> i32 { return 31 }\n' >"$repos/color/src/index.xl"
+printf 'from "std" import println\n@entry fn main() -> i32 {\n    println("color")\n    return 0\n}\n' >"$repos/color/src/main.xl"
+commit "$repos/color" v1.0.0
+printf 'export fn red() -> i32 { return 91 }\n' >"$repos/color/src/index.xl"
+commit "$repos/color" v1.1.0
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0=https://github.com/t/color.git
+GIT_CONFIG_KEY_0="url.$(native "$repos/color").insteadOf"
+old=$(git -C "$repos/color" rev-parse v1.0.0)
+new=$(git -C "$repos/color" rev-parse v1.1.0)
+other=0123456789abcdef0123456789abcdef01234567
+risk='{"id":"X-2026-1","via":"","summary":"colors\u001b[2J leak","verdict":"confirmed"}'
+# package <version> <commit> <risks>: the index's answer about github.com/t/color.
+package() {
+  printf '{"id":"github.com/t/color","latest":"v1.1.0","dependents":2,"keywords":["terminal"],"shortNames":["color"],"current":{"version":"%s","commit":"%s","description":"Colors for terminals","license":"MIT","library":true,"program":true,"scanned":true,"risks":[%s]},"versions":[{"version":"v1.1.0","commit":"%s","risks":0,"moved":false},{"version":"v1.0.0","commit":"%s","risks":1,"moved":false}],"dependencies":[{"name":"github.com/t/base","kind":"version","ref":"v0.1.0"}]}' "$1" "$2" "$3" "$new" "$old"
+}
+# named <version> <commit> <handover> [risks]: its answer about the name.
+named() {
+  printf '{"name":"color","package":"github.com/t/color","version":"%s","commit":"%s","risks":[%s],"handover":%s}' "$1" "$2" "${4:-}" "$3"
+}
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color.json"
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+package v1.0.0 "$old" "$risk" >"$api/packages/github.com/t/color@v1.0.0.json"
+named v1.1.0 "$new" null >"$api/names/color.json"
+named v1.0.0 "$old" null "$risk" >"$api/names/color@v1.0.0.json"
+printf '{"page":1,"total":3,"packages":[{"id":"github.com/t/color","latest":"v1.1.0","description":"Colors for terminals","license":"MIT","dependents":2},{"id":"github.com/t/tint","latest":"v0.1.0","description":"","dependents":0}]}' >"$api/packages.json"
+printf '{"error":"No package has the name nobody."}' >"$api/names/nobody.404"
+printf '{"error":"This version is on hold."}' >"$api/names/held.409"
+
+run "$xl" search terminal colors --keyword tui --sort=updated --limit 2
+expect "search lists the packages" 0 "github.com/t/color v1.1.0  (MIT, used by 2)"
+expect "search says how many there are" 0 "2 of 3 packages"
+out=$(tail -n 1 "$site/requests")
+expect "search sends the words, the keyword and the order" 0 "packages?q=terminal%20colors&keyword=tui&sort=updated&size=10"
+run "$xl" search color --limit 1 --json
+expect "search --json" 0 '{"total":3,"packages":[{"id":"github.com/t/color"'
+[[ "$out" == *tint* ]] && out="two" || out="one"
+expect "search --limit cuts the list" 0 "one"
+run "$xl" search color --sort size
+expect "search refuses an unknown order" 1 "cannot sort by \`size\`"
+run "$xl" search --limit 0 color
+expect "search refuses a limit of 0" 1 "--limit takes a number from 1 to 100"
+run "$xl" search
+expect "search without words shows its help" 2 "usage: xl search"
+
+run "$xl" pkg info color
+expect "pkg info takes a short name" 0 "github.com/t/color v1.1.0"
+expect "pkg info shows the dependencies" 0 "github.com/t/base v0.1.0"
+expect "pkg info ends with the command that installs it" 0 "xl pkg install github.com/t/color@v1.1.0"
+run "$xl" pkg info github.com/t/color@v1.0.0
+expect "pkg info of a version shows its vulnerabilities" 0 "X-2026-1: colors [2J leak"
+run "$xl" pkg info color@v1.0.0 --json
+expect "pkg info --json" 0 "\"current\":{\"version\":\"v1.0.0\",\"commit\":\"$old\""
+run "$xl" pkg info github.com/t/none
+expect "pkg info of an unknown package is E0745" 1 "the package index does not know github.com/t/none"
+run "$xl" pkg info nobody
+expect "an unknown name is told with the index's words" 1 "No package has the name nobody."
+run "$xl" pkg info held
+expect "a name on hold is refused" 1 "This version is on hold."
+
+indexed="$work/indexed"
+mkdir -p "$indexed"
+printf 'from "github.com/t/color" import red\n@entry fn main() -> i32 { return red() }\n' >"$indexed/main.xl"
+printf '[dependencies]\n' >"$indexed/xlang.toml"
+inside "$indexed" "$xl" pkg install color
+expect "pkg install of a short name says what it is" 0 "color is github.com/t/color v1.1.0"
+out=$(cat "$indexed/xlang.toml" "$indexed/xlang.lock")
+expect "xlang.toml holds the repository" 0 '"github.com/t/color" = "v1.1.0"'
+expect "xlang.lock holds the repository" 0 'name = "github.com/t/color"'
+inside "$indexed" "$xl" run main.xl
+expect "a package of a short name builds" 91 ""
+asked=$(wc -l <"$site/requests")
+inside "$indexed" "$xl" pkg install
+[ "$(wc -l <"$site/requests")" = "$asked" ] && out="nothing asked" || out="asked"
+expect "a complete project asks the index nothing" 0 "nothing asked"
+inside "$indexed" "$xl" pkg install color@v1.0.0
+expect "a known vulnerability is a warning" 0 "warning: github.com/t/color v1.0.0 has a known vulnerability: X-2026-1: colors [2J leak"
+inside "$indexed" "$xl" pkg update color
+expect "pkg update takes a short name" 0 "github.com/t/color"
+inside "$indexed" "$xl" pkg remove color
+expect "pkg remove takes a short name" 0 "removed github.com/t/color"
+inside "$indexed" "$xl" pkg remove color
+expect "pkg remove of what is no dependency" 1 "github.com/t/color is not a dependency"
+inside "$indexed" "$xl" pkg add color
+out=$(cat "$indexed/xlang.toml")
+expect "pkg add writes the repository and its version" 0 '"github.com/t/color" = "v1.1.0"'
+inside "$indexed" "$xl" pkg install nobody
+expect "an unknown short name installs nothing" 1 "E0745"
+inside "$indexed" "$xl" pkg install Color
+expect "what is neither a name nor a repository is E0740" 1 "neither a repository path nor a short name"
+
+# The commit git delivers has to be the one the index read, in the store too.
+# fresh [kept]: the project without dependencies again, and an empty package store unless it is kept.
+fresh() {
+  printf '[dependencies]\n' >"$indexed/xlang.toml"
+  rm -f "$indexed/xlang.lock"
+  [ "${1:-}" = kept ] || run "$xl" pkg clean
+}
+package v1.1.0 "$other" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+fresh kept
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+expect "a stored package of another commit is refused" 1 "error[E0746]"
+fresh
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+expect "another commit than the index has is refused" 1 "github.com/t/color v1.1.0 is commit $new in its repository, but the package index has $other"
+[ -f "$indexed/xlang.lock" ] && out="locked" || out="not locked"
+expect "a refused package is not locked" 1 "not locked"
+run "$xl" install github.com/t/color@v1.1.0
+expect "xl install checks the commit too" 1 "error[E0746]"
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+
+# A name that changed hands is asked about each time; without a terminal it needs --yes.
+named v1.1.0 "$new" '{"name":"color","fromPackage":"github.com/old/color","toPackage":"github.com/t/color","fromLogin":"old","toLogin":"t","at":1,"until":2}' >"$api/names/color.json"
+inside "$indexed" "$xl" pkg install color </dev/null
+expect "a name that changed hands is refused without a terminal" 1 "went from github.com/old/color to github.com/t/color"
+inside "$indexed" "$xl" pkg install --yes color
+expect "--yes takes it, with a warning" 0 "warning: the name \`color\` went from github.com/old/color"
+run "$xl" install color </dev/null
+expect "xl install refuses it as well" 1 "error[E0746]"
+run "$xl" install color --yes
+expect "xl install of a short name" 0 "installed "
+run "$bin/color$EXE"
+expect "the program of a short name runs" 0 "color"
+run "$xl" uninstall color
+expect "uninstall by the name" 0 "removed "
+named v1.1.0 "$new" null >"$api/names/color.json"
+
+# Without the index a repository still installs, with one line about it; a name does not.
+fresh
+inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install github.com/t/color@v1.1.0
+expect "a repository installs without the index" 0 "note: the package index could not be asked"
+[ "$(grep -c "^note:" <<<"$out")" = 1 ] && out="once" || out="$out"
+expect "and says so once" 0 "once"
+inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install color
+expect "a short name fails without the index" 1 "the package index could not be asked for the name \`color\`"
+fresh
+inside "$indexed" env XL_REGISTRY=off "$xl" pkg install github.com/t/color@v1.1.0
+[[ "$out" == *note:* ]] && out="noted" || out="silent"
+expect "XL_REGISTRY=off asks nobody and says nothing" 0 "silent"
+fresh
+rm "$api/packages/github.com/t/color@v1.1.0.json"
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+[[ "$out" == *note:* ]] && out="noted" || out="silent"
+expect "a repository the index does not know installs without a word" 0 "silent"
+
+# A hostile or broken answer ends in an error, never in a crash.
+for bad in '' '{' '[]' 'null' '<html>busy</html>' '{"packages":[{"id":"../../etc","latest":"v1.0.0"}]}' '{"packages":[{"id":"github.com/t/x","latest":"--upload-pack=x"}]}'; do
+  printf '%s' "$bad" >"$api/packages.json"
+  run "$xl" search color
+  expect "search refuses the answer \`$bad\`" 1 "gave no valid answer"
+done
+head -c 200000 /dev/zero | tr '\0' '[' >"$api/packages.json"
+run "$xl" search color
+expect "search refuses an answer nested without end" 1 "gave no valid answer"
+printf '{"name":"evil","package":"-x/../y","version":"v1.0.0","commit":"%s","risks":[],"handover":null}' "$old" >"$api/names/evil.json"
+inside "$indexed" "$xl" pkg install evil
+expect "a name that stands for no repository is refused" 1 "gave no valid answer"
+rm "$api/packages.json"
+printf '{"error":"slow down"}' >"$api/packages.429"
+run "$xl" search color
+expect "too many questions are told" 1 "try again in a minute"
+
+# --- xl docs ----------------------------------------------------------------------------------------------------------------------------
+export XL_DOCS=$address
+cat >"$site/search-index.json" <<'EOF'
+{"version":1,"site":"https://docs.test","pages":[
+{"url":"/language/classes/","markdown":"/language/classes.md","locale":"en","tab":"Language","title":"Classes","description":"Resources","sections":[
+{"id":"","heading":"","text":"A class owns a resource."},
+{"id":"drop","heading":"Drop","text":"`drop` runs once, when the owner goes away."}]},
+{"url":"/std/drop/","markdown":"/std/drop.md","locale":"en","tab":"Standard library","title":"Drop order","description":"","sections":[
+{"id":"","heading":"","text":"Fields go last."}]}]}
+EOF
+printf '# Classes\n\nA class owns a resource.\n' >"$site/language/classes.md"
+printf '# xlang in one page\n' >"$site/xlang.md"
+run "$xl" docs dro
+expect "docs shows the best page first" 0 "Drop order  (Standard library)
+    $address/std/drop/"
+expect "docs links to the section" 0 "$address/language/classes/#drop"
+run "$xl" docs drop owner --json --limit 1
+expect "docs --json" 0 '{"total":1,"hits":[{"page":"/language/classes/","title":"Classes","tab":"Language","heading":"Drop"'
+run "$xl" docs unicorns
+expect "docs without a hit" 0 "no page has all of these words"
+run "$xl" docs --page /language/classes/
+expect "docs --page prints Markdown" 0 "# Classes"
+run "$xl" docs --page "$address/language/classes/#drop"
+expect "docs --page takes a URL" 0 "# Classes"
+run "$xl" docs --page /xlang.md
+expect "docs --page takes the Markdown itself" 0 "# xlang in one page"
+run "$xl" docs --page /none/
+expect "docs --page of an unknown page is E0745" 1 "the documentation has no page /none/"
+run "$xl" docs --page /../secret.md
+expect "docs --page stays on the site" 1 "is no address of a page"
+asked=$(grep -c search-index "$site/requests")
+run "$xl" docs drop
+[ "$(grep -c search-index "$site/requests")" = "$asked" ] && [ "$asked" = 1 ] && out="cached" || out="asked again"
+expect "the index is fetched once a day" 0 "cached"
+find "$work/home/cache/docs" -type f -exec touch -t 202001010000 {} +
+run "$xl" docs drop
+out=$(grep -c search-index "$site/requests")
+expect "an old index is fetched again" 0 "2"
+find "$work/home/cache/docs" -type f -exec touch -t 202001010000 {} +
+printf '{"version":2}' >"$site/search-index.json"
+run "$xl" docs drop
+expect "an old index is used when the site gives none" 0 "this is an older copy"
+run env XL_DOCS="$nowhere" "$xl" docs drop
+expect "docs without a copy and without the site is E0745" 1 "could not fetch"
+
+# --- xl mcp -----------------------------------------------------------------------------------------------------------------------------
+# mcp <message...>: the answers to the messages, one on each line; what xl says besides goes to $work/mcp.err.
+mcp() {
+  set +e
+  out=$(printf '%s\n' "$@" | "$xl" mcp 2>"$work/mcp.err")
+  code=$?
+  set -e
+}
+start='{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+# tool <name> <arguments>: a call of the older protocol.
+tool() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$1" "$2"; }
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+printf '{"page":1,"total":0,"packages":[]}' >"$api/packages.json"
+mcp "$start" '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":"a","method":"tools/list"}' 'junk' '{"jsonrpc":"2.0","id":2,"method":"ping"}'
+expect "mcp settles the version" 0 '"protocolVersion":"2025-11-25"'
+expect "mcp lists its tools" 0 '"name":"read_file"'
+expect "mcp answers what is no JSON" 0 '{"jsonrpc":"2.0","id":null,"error":{"code":-32700'
+expect "mcp goes on after it" 0 '{"jsonrpc":"2.0","id":2,"result":{}}'
+out="$(wc -l <<<"$out" | tr -d ' ') lines"
+expect "mcp answers each request with one line" 0 "4 lines"
+mcp '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+expect "mcp speaks the protocol without a handshake" 0 '"supportedVersions":["2026-07-28"]'
+mcp "$start" "$(tool search_docs '{"query":"drop"}')"
+expect "mcp search_docs" 0 'Drop order'
+mcp "$start" "$(tool read_doc '{"page":"/language/classes/","from":3,"lines":1}')"
+expect "mcp read_doc" 0 '"text":"A class owns a resource.\n"'
+mcp "$start" "$(tool search_packages '{"query":"x"}')"
+expect "mcp search_packages" 0 '{\"total\":0,\"packages\":[]}'
+mcp "$start" "$(tool get_package '{"package":"color"}')"
+expect "mcp get_package" 0 'install: xl pkg install github.com/t/color@v1.1.0'
+mcp "$start" "$(tool resolve_name '{"name":"color"}')"
+expect "mcp resolve_name" 0 '\"package\":\"github.com/t/color\"'
+mcp "$start" "$(tool list_files '{"package":"color","directory":"src"}')"
+expect "mcp list_files" 0 'src/index.xl\nsrc/main.xl\n'
+mcp "$start" "$(tool read_file '{"package":"github.com/t/color","version":"v1.0.0","path":"src/index.xl"}')"
+expect "mcp read_file reads the version it is asked for" 0 'return 31'
+mcp "$start" "$(tool read_file '{"package":"github.com/t/color","path":"../../../../programs.lock"}')"
+expect "mcp read_file stays in the package" 0 'is no path inside a package'
+expect "mcp marks a failure" 0 '"isError":true'
+mcp "$start" "$(tool read_file '{"package":"github.com/t/color","path":"none.xl"}')"
+expect "mcp read_file of no file" 0 'has no file none.xl'
+if [ "$windows" = 0 ]; then
+  ln -s /etc "$repos/color/out"
+  ln -s /etc/passwd "$repos/color/src/secret.xl"
+  commit "$repos/color" v1.2.0
+  mcp "$start" "$(tool read_file '{"package":"github.com/t/color","version":"v1.2.0","path":"src/secret.xl"}')"
+  expect "mcp follows no symbolic link" 0 'has no file src/secret.xl'
+  mcp "$start" "$(tool read_file '{"package":"github.com/t/color","version":"v1.2.0","path":"out/passwd"}')"
+  expect "mcp follows no linked directory" 0 'has no file out/passwd'
+  mcp "$start" "$(tool list_files '{"package":"github.com/t/color","version":"v1.2.0"}')"
+  [[ "$out" == *secret* || "$out" == *out/* ]] && out="listed" || out="left out"
+  expect "mcp lists no symbolic link" 0 "left out"
+fi
+kill $server
+trap 'rm -rf "$work"' EXIT
+unset XL_DOCS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+XL_REGISTRY=$nowhere
 
 # --- xl task: the [scripts] of xlang.toml ------------------------------------------------------------------------------------------
 tasks="$work/tasks"
