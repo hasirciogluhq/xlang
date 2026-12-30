@@ -144,7 +144,8 @@ fn installOne(d: *Dep, force: bool, guard: *Guard) -> Done {
     e.kind = d.kind.clone()
     e.ref = d.ref.clone()
     e.source = url.clone()
-    local indexed = e.isIndexed() ? guard.commitOf(&e.name, &e.ref) : String()
+    // Nothing has locked a commit here, so without the index this fails, before anything is cloned.
+    local indexed = e.isIndexed() ? guard.commitOf(&e.name, &e.ref, &String())? : String()
     e.commit = asIndexed(&e.name, &e.ref, e.byTag() ? cloneTag(&url, &d.ref, &dir)? : cloneCommit(&url, &d.ref, &dir)?, &indexed)?
 
     local r = Request()

@@ -1,5 +1,5 @@
 // Looking into the source of a package without adding it to a project: its files and the text of one. The package comes from the package
-// store, or is downloaded into it, so a second look needs no network.
+// store, or is downloaded into it, so a second look downloads nothing; the package index is still asked for the commit of a version.
 //
 // The files are somebody else's: a symbolic link is neither listed nor followed, and no path leaves the package.
 from "std" import String, Vec, Option, Result, format, files, fsReadAllString, fsStat, utf8Valid
@@ -44,7 +44,7 @@ export fn open(name: *String, ref: *String, guard: *Guard) -> Result<Opened, Pro
     e.source = format("https://{}.git", &e.name)
     if e.ref.length() == 0 { e.ref = newestTag(&e.source)? }
     if e.kind.equals("rev") { e.commit = e.ref.clone() }
-    else if indexed.length() == 0 { indexed = guard.commitOf(&e.name, &e.ref) }
+    else if indexed.length() == 0 { indexed = guard.commitOf(&e.name, &e.ref, &e.commit)? }      // no lock here: `e.commit` is empty
     local o = Opened()
     o.commit = fetch(&e, &indexed)?
     o.dir = packageDir(&e)

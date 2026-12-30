@@ -104,7 +104,7 @@ fn judged(status: u16, body: *String) -> Result<String, IndexError> {
 export fn indexProblem(e: *IndexError, asked: *String) -> Problem {
     switch *e {
         case IndexError.Away(why) {
-            return Problem("E0745", format("the package index could not be asked for {}: {}", asked, &why), String("check the network and $XL_REGISTRY; a full repository path (github.com/user/repo) needs no index"))
+            return Problem("E0745", format("the package index could not be asked for {}: {}", asked, &why), String("check the network and $XL_REGISTRY, or try again later; with XL_REGISTRY=off a repository path (github.com/user/repo) installs unchecked"))
         }
         case IndexError.Unknown(why) {
             return Problem("E0745", format("the package index does not know {}: {}", asked, &why), String("find packages with `xl search <words>`, or name the repository: github.com/user/repo"))

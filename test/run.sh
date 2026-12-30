@@ -1204,11 +1204,32 @@ run "$xl" uninstall color
 expect "uninstall by the name" 0 "removed "
 named v1.1.0 "$new" null >"$api/names/color.json"
 
-# Without the index a repository still installs, with one line about it; a name does not.
+# Without the index only a version whose commit is locked installs, with one line about it.
+# state: xlang.toml and xlang.lock of the project, to see that a command changed neither.
+state() { cat "$indexed/xlang.toml"; if [ -f "$indexed/xlang.lock" ]; then cat "$indexed/xlang.lock"; else echo "no lock"; fi; }
 fresh
+before=$(state)
 inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install github.com/t/color@v1.1.0
-expect "a repository installs without the index" 0 "note: the package index could not be asked"
-[ "$(grep -c "^note:" <<<"$out")" = 1 ] && out="once" || out="$out"
+expect "a repository without a locked commit needs the index" 1 "error[E0745]: the commit of github.com/t/color v1.1.0 could not be checked"
+expect "and the way out is told" 1 "set XL_REGISTRY=off"
+[ "$(state)" = "$before" ] && out="unchanged" || out="changed"
+expect "and xlang.toml and xlang.lock stay as they are" 1 "unchanged"
+printf '{' >"$api/packages/github.com/t/color@v1.1.0.json"
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+expect "a broken answer checks nothing either" 1 "error[E0745]: the commit of github.com/t/color v1.1.0 could not be checked"
+package v1.1.0 "$new" "" >"$api/packages/github.com/t/color@v1.1.0.json"
+# A clone would fail with E0744 here: its address leads to no repository.
+run env XL_REGISTRY="$nowhere" GIT_CONFIG_KEY_0="url.$(native "$work/no-repository").insteadOf" "$xl" install github.com/t/color@v1.1.0
+expect "xl install needs the index, before it clones" 1 "error[E0745]: the commit of github.com/t/color v1.1.0 could not be checked"
+[ -e "$bin/color$EXE" ] && out="installed" || out="nothing there"
+expect "and installs nothing" 1 "nothing there"
+inside "$indexed" "$xl" pkg install github.com/t/color@v1.1.0
+expect "the version is locked with the index" 0 "1 packages locked"
+run "$xl" pkg clean
+inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install
+expect "a locked package installs without the index" 0 "1 packages locked"
+expect "and the note says what is checked" 0 "commits are checked against xlang.lock only, vulnerabilities are not checked"
+[ "$(grep -c "^note:" <<<"$out")" = 1 ] && out="once"
 expect "and says so once" 0 "once"
 inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install color
 expect "a short name fails without the index" 1 "the package index could not be asked for the name \`color\`"
@@ -1315,6 +1336,19 @@ expect "update --yes takes the other package" 0 "github.com/t/tint v1.0.0 ${tint
 inside "$indexed" "$xl" run main.xl
 expect "the old repository is no longer there" 1 "github.com/t/color"
 named v1.1.1 "$shade" null >"$api/names/color.json"
+
+# An index found to be away for a locked package is not asked again, and a new package after it still fails.
+listed '"github.com/t/color" = "v1.1.1"'
+inside "$indexed" "$xl" pkg install
+expect "the first package is locked" 0 "1 packages locked"
+printf '"github.com/t/tint" = "v1.0.0"\n' >>"$indexed/xlang.toml"
+run "$xl" pkg clean
+before=$(state)
+inside "$indexed" env XL_REGISTRY="$nowhere" "$xl" pkg install
+expect "the locked package passes without the index" 1 "note: the package index could not be asked"
+expect "a new one after it does not" 1 "error[E0745]: the commit of github.com/t/tint v1.0.0 could not be checked"
+[ "$(state)" = "$before" ] && out="unchanged" || out="changed"
+expect "and the project stays as it is" 1 "unchanged"
 
 # Either form finds a dependency that is written in the other one.
 listed 'color = "v1.1.0"'

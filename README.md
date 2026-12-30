@@ -101,7 +101,7 @@ xl-web = "v3.0.0"
 
 The second one is imported as `"xl-web"` or by its repository. `xlang.lock` holds the repository, the commit and the short name, so a locked project never asks the index what a name stands for; `xl pkg update` does, and asks you when it is another package now.
 
-When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A repository installs without the index too: `XL_REGISTRY=off` asks it nothing, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
+When a version is installed for the first time, its commit is compared with the one the index has, and known vulnerabilities are printed. A version the index does not know installs. When the index cannot be asked, a version installs only if `xlang.lock` has its commit; otherwise `xl` stops with `E0745` and changes nothing. `XL_REGISTRY=off` asks the index nothing and installs without this check, so no name of a private repository leaves the machine, and `XL_REGISTRY=<url>` names another one.
 
 The commands are documented in [the xl tool](https://hasirciogluhq.github.io/xlang-docs/xl/); the language and the standard library in [xlang-docs](https://hasirciogluhq.github.io/xlang-docs/).
 

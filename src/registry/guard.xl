@@ -1,8 +1,8 @@
 // What the package index is asked while packages are added and installed: the repository behind a short name, the commit a version has,
 // and its known vulnerabilities. One guard serves one command.
 //
-// The index makes an install safer and is never needed for one: a repository path installs without it. When it cannot be asked, one
-// line says so and nothing more is asked in this run.
+// A version is installed only when somebody can check its commit: the index, or xlang.lock when the index cannot be asked. Then one line
+// says so and nothing more is asked in this run. What the index does not know installs, and with XL_REGISTRY=off nothing is checked.
 from "std" import String, Vec, Option, Result, eprintln, print, format, files, stdin
 from "std/testing" import assert
 from "../core/problem" import Problem, Done, done, fail
@@ -18,13 +18,13 @@ class Known {
 export class Guard {
     registry: Registry
     yes: bool                  // `--yes`: do not ask the person
-    away: bool
+    away: bool                 // the index could not be asked in this run
+    why: String                // the reason, when `away`
     known: Vec<Known>
 
     fn init(self, yes: bool) {
         self.registry = Registry()
         self.yes = yes
-        self.away = self.registry.isOff()
     }
 
     /// What the short name `name` stands for (`Registry.named`), for somebody who only looks.
@@ -70,30 +70,37 @@ export class Guard {
         return fail<bool>("E0746", moved, format("add `--yes` when you want {}, or {}", package, &other))
     }
 
-    /// The commit the index has for `version` of `package`, or an empty String when it does not know it or cannot be asked. The known
+    /// The commit the index has for `version` of `package`; empty when it does not know it, when XL_REGISTRY is off, or when it cannot be
+    /// asked and `locked`, the commit xlang.lock has, is there to check instead. E0745 when nothing can check the commit. The known
     /// vulnerabilities of the version are printed, once.
-    fn commitOf(self, package: *String, version: *String) -> String {
-        for k in self.known { if k.package.equalsIgnoreCase(package.asStr()) && k.version.equals(version) { return k.commit.clone() } }
-        if self.away { return String() }
-        switch self.registry.package(package, version) {
-            case Result.Ok(p) {
-                self.learn(package, version, &p.commit, &p.risks)
-                return p.commit.clone()
-            }
-            case Result.Err(e) {
-                switch e {
-                    case IndexError.Unknown(_), IndexError.Refused(_) { }
-                    case IndexError.Away(why) { self.leave(&why) }
-                    case IndexError.Broken(why) { self.leave(&why) }
+    fn commitOf(self, package: *String, version: *String, locked: *String) -> Result<String, Problem> {
+        for k in self.known {
+            if k.package.equalsIgnoreCase(package.asStr()) && k.version.equals(version) { return Result.Ok(k.commit.clone()) }
+        }
+        if self.registry.isOff() { return Result.Ok(String()) }
+        local asked = !self.away
+        if asked {
+            switch self.registry.package(package, version) {
+                case Result.Ok(p) {
+                    self.learn(package, version, &p.commit, &p.risks)
+                    return Result.Ok(p.commit.clone())
+                }
+                case Result.Err(e) {
+                    switch e {
+                        case IndexError.Unknown(_), IndexError.Refused(_) { return Result.Ok(String()) }
+                        case IndexError.Away(why) { self.why = why.clone() }
+                        case IndexError.Broken(why) { self.why = why.clone() }
+                    }
+                    self.away = true
                 }
             }
         }
-        return String()
-    }
-
-    fn leave(self, why: *String) {
-        self.away = true
-        eprintln("note: the package index could not be asked ({}); commits and vulnerabilities are not checked", why)
+        if locked.length() == 0 {
+            return fail<String>("E0745", format("the commit of {} {} could not be checked: the package index could not be asked ({})", package, version, &self.why),
+                String("try again later; to install without the check, set XL_REGISTRY=off"))
+        }
+        if asked { eprintln("note: the package index could not be asked ({}); commits are checked against xlang.lock only, vulnerabilities are not checked", &self.why) }
+        return Result.Ok(String())
     }
 
     fn learn(self, package: *String, version: *String, commit: *String, risks: *Vec<Risk>) {
