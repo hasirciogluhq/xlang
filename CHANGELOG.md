@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-rc.19](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.18...v1.0.0-rc.19) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pkg:** refuse a version whose commit cannot be checked ([eec16b8](https://github.com/hasirciogluhq/xlang/commit/eec16b8fe73354eda8e8b09cb1ff4c5f274c69d7))
+
 ## [1.0.0-rc.18](https://github.com/hasirciogluhq/xlang/compare/v1.0.0-rc.17...v1.0.0-rc.18) (2026-12-29)
 
 
